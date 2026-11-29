@@ -287,7 +287,9 @@ final class RuntimeManager implements AutoCloseable {
         command.add("--height"); command.add("1");
         if (slot.index == 0) writeLaunchDiagnostics(command, spec);
         Files.deleteIfExists(slot.gameDirectory.resolve("gpu-render-runtime/status.json"));
-        ProcessBuilder builder = new ProcessBuilder(command).directory(slot.gameDirectory.toFile()).redirectErrorStream(true);
+        List<String> effectiveCommand = prepareLaunchCommand(command, System.getProperty("os.name", ""), System.getenv());
+        ProcessBuilder builder = new ProcessBuilder(effectiveCommand).directory(slot.gameDirectory.toFile()).redirectErrorStream(true);
+        configureRenderEnvironment(builder.environment(), System.getProperty("os.name", ""), hasLinuxRenderNode());
         try {
             slot.process = builder.start();
         } catch (IOException error) {
@@ -303,10 +305,10 @@ final class RuntimeManager implements AutoCloseable {
             int exitCode = process.exitValue();
             if (exitCode != 0 && !expectedExit.get()) {
                 CrashLogger.runtimeExit(root, slot.index, exitCode);
-                log.accept("Minecraft 26.3 GPU 运行时异常退出（客户端 " + (slot.index + 1) + "，退出码 " + exitCode + "）");
+                log.accept("Minecraft 26.3 渲染运行时异常退出（客户端 " + (slot.index + 1) + "，退出码 " + exitCode + "）");
             }
         });
-        log.accept("Minecraft 26.3 GPU 运行时已启动（隐藏窗口，客户端 " + (slot.index + 1) + "/" + slots.size() + "）");
+        log.accept("Minecraft 26.3 渲染运行时已启动（隐藏窗口，客户端 " + (slot.index + 1) + "/" + slots.size() + "）");
     }
 
     /** Prepare independent mods; the mesh-cache property supplies a shared path on every platform. */
@@ -394,6 +396,54 @@ final class RuntimeManager implements AutoCloseable {
 
     private static boolean isWindows() {
         return System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("win");
+    }
+
+    /** Linux 无桌面环境自动通过 xvfb-run 提供虚拟显示，避免无显示服务时无法创建隐藏渲染窗口。 */
+    static List<String> prepareLaunchCommand(List<String> command, String osName, Map<String, String> env) {
+        return prepareLaunchCommand(command, osName, env, findOnPath("xvfb-run", env == null ? null : env.get("PATH")));
+    }
+
+    static List<String> prepareLaunchCommand(List<String> command, String osName, Map<String, String> env, Path xvfbRun) {
+        String os = osName == null ? "" : osName.toLowerCase(java.util.Locale.ROOT);
+        if (!os.contains("linux")) return command;
+        String display = env == null ? null : env.get("DISPLAY");
+        String wayland = env == null ? null : env.get("WAYLAND_DISPLAY");
+        if ((display != null && !display.isBlank()) || (wayland != null && !wayland.isBlank())) return command;
+        if (xvfbRun == null) return command;
+        List<String> wrapped = new ArrayList<>(command.size() + 4);
+        wrapped.add(xvfbRun.toString());
+        wrapped.add("-a");
+        wrapped.add("-s");
+        wrapped.add("-screen 0 64x64x24");
+        wrapped.addAll(command);
+        return wrapped;
+    }
+
+    /** Linux 无硬件 GPU 渲染节点时默认允许软件 OpenGL（llvmpipe），尊重用户显式配置的环境变量。 */
+    static void configureRenderEnvironment(Map<String, String> environment, String osName, boolean hasHardwareGpu) {
+        String os = osName == null ? "" : osName.toLowerCase(java.util.Locale.ROOT);
+        if (!os.contains("linux") || hasHardwareGpu || environment == null) return;
+        environment.putIfAbsent("LIBGL_ALWAYS_SOFTWARE", "1");
+    }
+
+    private static boolean hasLinuxRenderNode() {
+        Path dri = Path.of("/dev/dri");
+        if (!Files.isDirectory(dri)) return false;
+        try (var entries = Files.list(dri)) {
+            return entries.anyMatch(path -> path.getFileName().toString().startsWith("renderD"));
+        } catch (IOException ignored) {
+            return false;
+        }
+    }
+
+    private static Path findOnPath(String executable, String pathEnv) {
+        if (executable == null || executable.isBlank() || pathEnv == null || pathEnv.isBlank()) return null;
+        for (String entry : pathEnv.split(java.util.regex.Pattern.quote(java.io.File.pathSeparator))) {
+            if (entry.isBlank()) continue;
+            Path candidate = Path.of(entry.trim(), executable);
+            if (Files.isRegularFile(candidate) && Files.isExecutable(candidate)) return candidate;
+        }
+        return null;
     }
 
     private void readLogs(Slot slot, Process child) {

@@ -57,6 +57,35 @@ class WebCacheSettingsTest {
             assertTrue(page.body().contains("id=\"renderTimeoutSeconds\""));
             assertTrue(page.body().contains("id=\"userRenderLimitEnabled\""));
             assertTrue(page.body().contains("id=\"runtimeRecycleAfterTasks\""));
+            assertFalse(page.body().contains("id=\"renderMode\""));
+            assertTrue(page.body().contains("id=\"ffmpegPath\""));
+            assertTrue(page.body().contains("id=\"videoWidth\""));
+            assertTrue(page.body().contains("id=\"videoHeight\""));
+            assertTrue(page.body().contains("id=\"videoDurationSeconds\""));
+            assertTrue(page.body().contains("id=\"videoFramesPerSecond\""));
+            assertTrue(page.body().contains("id=\"listenHost\""));
+            assertTrue(page.body().contains("id=\"listenPort\""));
+            assertTrue(page.body().contains("id=\"maxQueuedRequestMb\""));
+            assertTrue(page.body().contains("id=\"exportKeepHashDirectories\""));
+            assertTrue(page.body().contains("id=\"nightVisionEnabled\""));
+            assertTrue(page.body().contains("id=\"outputDirectory\""));
+            assertTrue(page.body().contains("id=\"announcementLegacyIndexPath\""));
+            assertTrue(page.body().contains("需要 GPU"));
+            var modeUpdate = client.send(HttpRequest.newBuilder(URI.create(base + "/api/config")).header("Cookie", cookie)
+                    .PUT(HttpRequest.BodyPublishers.ofString("{\"videoWidth\":960,\"videoHeight\":540,\"videoDurationSeconds\":6,\"videoFramesPerSecond\":30,\"exportKeepHashDirectories\":true,\"maxQueuedRequestBytes\":134217728}")).build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, modeUpdate.statusCode(), modeUpdate.body());
+            assertFalse(Protocol.GSON.fromJson(modeUpdate.body(), com.google.gson.JsonObject.class).get("restartRequired").getAsBoolean());
+            assertEquals(960, config.videoWidth);
+            assertEquals(540, config.videoHeight);
+            assertEquals(6, config.videoDurationSeconds);
+            assertEquals(30, config.videoFramesPerSecond);
+            assertTrue(config.exportKeepHashDirectories);
+            assertEquals(134217728L, config.maxQueuedRequestBytes);
+            var statusRes = client.send(HttpRequest.newBuilder(URI.create(base + "/api/status")).header("Cookie", cookie).build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, statusRes.statusCode());
+            var statusJson = Protocol.GSON.fromJson(statusRes.body(), com.google.gson.JsonObject.class);
+            assertTrue(statusJson.has("runtimeAlive"));
+            assertTrue(statusJson.has("cloudEnabled"));
             var limits = client.send(HttpRequest.newBuilder(URI.create(base + "/api/config")).header("Cookie", cookie)
                     .PUT(HttpRequest.BodyPublishers.ofString("{\"renderTimeoutMillis\":12000,\"userRenderLimitEnabled\":true,\"userRenderWindowSeconds\":30,\"userRenderMaxFiles\":2}")).build(), HttpResponse.BodyHandlers.ofString());
             assertEquals(200, limits.statusCode(), limits.body());
@@ -72,6 +101,11 @@ class WebCacheSettingsTest {
                 assertEquals(30, config.userRenderWindowSeconds);
                 assertEquals(2, config.userRenderMaxFiles);
             }
+            var logout = client.send(HttpRequest.newBuilder(URI.create(base + "/api/auth/logout")).header("Cookie", cookie)
+                    .POST(HttpRequest.BodyPublishers.ofString("{}")).build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, logout.statusCode());
+            var afterLogout = client.send(HttpRequest.newBuilder(URI.create(base + "/api/config")).header("Cookie", cookie).build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(401, afterLogout.statusCode());
         }
     }
 }

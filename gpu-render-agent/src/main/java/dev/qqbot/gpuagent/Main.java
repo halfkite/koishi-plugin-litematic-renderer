@@ -191,7 +191,7 @@ public final class Main {
         System.out.println("  java -jar litematic-gpu-agent-" + VERSION + "-all.jar --bot");
         System.out.println("      无桌面启动机器人和渲染服务，不启动 Web 后台");
         System.out.println("  java -jar litematic-gpu-agent-" + VERSION + "-all.jar --render FILE.litematic --output DIRECTORY");
-        System.out.println("      使用本地 GPU 运行时渲染投影");
+        System.out.println("      使用内置 Minecraft 26.3 运行时渲染投影");
         System.out.println("  java -jar litematic-gpu-agent-" + VERSION + "-all.jar --map-art FILE.litematic --output DIRECTORY");
         System.out.println("      按 Minecraft 方块地图颜色导出俯视像素图");
         System.out.println("  java -jar litematic-gpu-agent-" + VERSION + "-all.jar --audit-block-items --output FILE.json");

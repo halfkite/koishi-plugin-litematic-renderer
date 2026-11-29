@@ -7,7 +7,7 @@ QQ 群里发一个 `.litematic` 投影文件，机器人自动渲染并发送正
 | 组件 | 说明 |
 |---|---|
 | koishi-plugin-litematic-renderer | Koishi 插件：识别文件、排队渲染、发送结果 |
-| Litematic GPU Agent | Windows 工具：真实 GPU 渲染（推荐），无需启动 Minecraft 客户端 |
+| Litematic Agent | 独立渲染与机器人工具：内置 Minecraft 26.3 渲染器，无独立显卡也可运行（仅 MP4 导出需要 GPU） |
 
 两个渲染引擎二选一：
 
@@ -54,7 +54,7 @@ npm install 路径\koishi-plugin-litematic-renderer-0.7.18.tgz
 ## 三、安装 GPU Agent 工具（推荐）
 
 1. 下载预发布包 `litematic-gpu-agent-0.4.4-windows-x64.zip`
-2. 解压到任意目录，运行 `Litematic GPU Agent/Litematic GPU Agent.exe`（自带 Java 25 运行时，需要 NVIDIA 显卡）
+2. 解压到任意目录，运行 `Litematic GPU Agent/Litematic GPU Agent.exe`（自带 Java 25 运行时；普通渲染不要求 GPU，仅 MP4 环绕视频导出需要 GPU）
 3. 首次渲染会自动从 Mojang / Fabric 官方服务下载 Minecraft 26.2 运行时（约几分钟，仅一次），之后常驻复用
 
 ### 连接插件

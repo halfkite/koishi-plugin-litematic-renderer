@@ -578,7 +578,7 @@ final class AgentFrame extends JFrame {
         JButton add = new JButton("添加视角"); add.addActionListener(e -> views.addView());
         JButton remove = new JButton("删除视角"); remove.addActionListener(e -> views.remove(viewTable.getSelectedRow()));
         localRenderButton = new JButton("开始渲染"); localRenderButton.addActionListener(e -> renderLocal(localRenderButton));
-        localVideoButton = new JButton("导出 MP4"); localVideoButton.setToolTipText("将投影以固定缩放环绕一周，导出为无声 H.264 视频");
+        localVideoButton = new JButton("导出 MP4"); localVideoButton.setToolTipText("将投影以固定缩放环绕一周，导出为无声 H.264 视频（需要 GPU）");
         localVideoButton.addActionListener(e -> exportLocalVideos(localVideoButton));
         JButton cancel = new JButton("终止任务"); cancel.addActionListener(e -> cancelCurrentTasks());
         buttons.add(add); buttons.add(remove); buttons.add(localRenderButton); buttons.add(localVideoButton); buttons.add(cancel); panel.add(buttons, BorderLayout.SOUTH);
@@ -704,7 +704,7 @@ final class AgentFrame extends JFrame {
         });
         JPanel ffmpegRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 5, 0));
         ffmpegRow.add(ffmpegPath); ffmpegRow.add(chooseFfmpeg);
-        ffmpegRow.add(new JLabel("留空则从系统 PATH 查找"));
+        ffmpegRow.add(new JLabel("留空则从系统 PATH 查找；仅 MP4 导出需要 GPU"));
         JTextField videoWidth = new JTextField(String.valueOf(config.videoWidth), 5);
         JTextField videoHeight = new JTextField(String.valueOf(config.videoHeight), 5);
         JTextField videoDuration = new JTextField(String.valueOf(config.videoDurationSeconds), 4);
@@ -720,7 +720,7 @@ final class AgentFrame extends JFrame {
         saveVideoSettings.addActionListener(event -> saveVideoSettings(ffmpegPath, videoWidth, videoHeight, videoDuration, videoFps));
         videoFormatRow.add(saveVideoSettings);
         videoSettings.add(videoFormatRow);
-        addSetting(form, c, 15, "MP4 导出", videoSettings);
+        addSetting(form, c, 15, "MP4 导出（需 GPU）", videoSettings);
 
         JTextField memoryGbField = new JTextField(String.valueOf(config.memoryRestartThresholdBytes / (1024L * 1024 * 1024)), 4);
         JTextField recycleTasksField = new JTextField(String.valueOf(config.runtimeRecycleAfterTasks), 5);

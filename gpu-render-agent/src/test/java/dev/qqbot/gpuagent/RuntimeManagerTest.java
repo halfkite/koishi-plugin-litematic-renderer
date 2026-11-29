@@ -4,7 +4,9 @@ import org.junit.jupiter.api.Test;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -58,5 +60,33 @@ final class RuntimeManagerTest {
                 for (Path file : files.sorted(java.util.Comparator.reverseOrder()).toList()) Files.deleteIfExists(file);
             }
         }
+    }
+
+    @Test
+    void wrapsHeadlessLinuxLaunchWithXvfbAndSoftwareGlWhenNoGpuNodeExists() {
+        List<String> base = List.of("java", "-version");
+        Path xvfb = Path.of("/usr/bin/xvfb-run");
+
+        assertEquals(List.of(xvfb.toString(), "-a", "-s", "-screen 0 64x64x24", "java", "-version"),
+                RuntimeManager.prepareLaunchCommand(base, "Linux", java.util.Map.of(), xvfb));
+        assertEquals(base, RuntimeManager.prepareLaunchCommand(base, "Linux", java.util.Map.of("DISPLAY", ":99"), xvfb));
+        assertEquals(base, RuntimeManager.prepareLaunchCommand(base, "Linux", java.util.Map.of("WAYLAND_DISPLAY", "wayland-0"), xvfb));
+        assertEquals(base, RuntimeManager.prepareLaunchCommand(base, "Windows 11", java.util.Map.of(), xvfb));
+
+        var noGpuEnv = new java.util.HashMap<String, String>();
+        RuntimeManager.configureRenderEnvironment(noGpuEnv, "Linux", false);
+        assertEquals("1", noGpuEnv.get("LIBGL_ALWAYS_SOFTWARE"));
+
+        var explicitEnv = new java.util.HashMap<>(java.util.Map.of("LIBGL_ALWAYS_SOFTWARE", "0"));
+        RuntimeManager.configureRenderEnvironment(explicitEnv, "Linux", false);
+        assertEquals("0", explicitEnv.get("LIBGL_ALWAYS_SOFTWARE"));
+
+        var gpuEnv = new java.util.HashMap<String, String>();
+        RuntimeManager.configureRenderEnvironment(gpuEnv, "Linux", true);
+        assertFalse(gpuEnv.containsKey("LIBGL_ALWAYS_SOFTWARE"));
+
+        var winEnv = new java.util.HashMap<String, String>();
+        RuntimeManager.configureRenderEnvironment(winEnv, "Windows 11", false);
+        assertFalse(winEnv.containsKey("LIBGL_ALWAYS_SOFTWARE"));
     }
 }

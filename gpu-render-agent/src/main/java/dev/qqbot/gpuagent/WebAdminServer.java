@@ -68,17 +68,20 @@ final class WebAdminServer implements AutoCloseable {
             if (!path.startsWith("/api/")) { servePage(exchange); return; }
             if ("/api/auth/login".equals(path)) { login(exchange); return; }
             if (!authorized(exchange)) return;
+            if ("/api/auth/logout".equals(path)) { logout(exchange); return; }
             if ("/api/auth/change-password".equals(path)) { changePassword(exchange); return; }
             if ("/api/auth/change-username".equals(path)) { changeUsername(exchange); return; }
             if ("/api/config".equals(path)) { config(exchange); return; }
             if ("/api/commands/sync".equals(path)) { syncCommands(exchange); return; }
             if ("/api/status".equals(path)) { status(exchange); return; }
+            if ("/api/render/cancel".equals(path)) { cancelRender(exchange); return; }
             if ("/api/logs".equals(path)) { logs(exchange); return; }
             if ("/api/logs/export".equals(path)) { exportLogs(exchange); return; }
             if (path.startsWith("/api/accounts/") && path.endsWith("/reload")) { reloadAccount(exchange, path); return; }
             if ("/api/resource-packs".equals(path)) { resourcePack(exchange); return; }
             if ("/api/runtime-client".equals(path)) { runtimeClient(exchange); return; }
             if ("/api/cache/import".equals(path)) { importCache(exchange); return; }
+            if ("/api/cache/export".equals(path)) { exportCache(exchange); return; }
             if ("/api/cache/reindex".equals(path)) { rebuildCacheIndex(exchange); return; }
             json(exchange, 404, error("接口不存在"));
         } catch (Throwable error) {
@@ -129,6 +132,14 @@ final class WebAdminServer implements AutoCloseable {
         return true;
     }
 
+    private void logout(HttpExchange exchange) throws IOException {
+        if (!"POST".equals(exchange.getRequestMethod())) { json(exchange, 405, error("method not allowed")); return; }
+        String token = cookie(exchange.getRequestHeaders(), "LITEMATIC_AGENT_SESSION");
+        if (token != null) sessions.remove(token);
+        exchange.getResponseHeaders().add("Set-Cookie", "LITEMATIC_AGENT_SESSION=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0");
+        json(exchange, 200, ok());
+    }
+
     private void changePassword(HttpExchange exchange) throws IOException {
         if (!"POST".equals(exchange.getRequestMethod())) { json(exchange, 405, error("method not allowed")); return; }
         JsonObject body = parseBody(exchange); String first = string(body, "newPassword"); String second = string(body, "newPasswordAgain");
@@ -155,6 +166,8 @@ final class WebAdminServer implements AutoCloseable {
         if (!"PUT".equals(exchange.getRequestMethod())) { json(exchange, 405, error("method not allowed")); return; }
         String oldBindHost = config.webBindHost;
         int oldPort = config.webPort;
+        String oldListenHost = config.listenHost;
+        int oldListenPort = config.listenPort;
         String oldCacheDirectory = config.cacheDirectory;
         String oldJavaPath = config.javaPath;
         int oldConcurrentRenders = config.maxConcurrentRenders;
@@ -168,13 +181,25 @@ final class WebAdminServer implements AutoCloseable {
         if (updated == null) throw new IllegalArgumentException("配置格式无效");
         updated.webPassword = config.webPassword;
         updated.webPasswordChangeNotice = config.webPasswordChangeNotice;
+        if (updated.listenHost == null || updated.listenHost.isBlank()) updated.listenHost = "127.0.0.1";
+        if (updated.listenPort < 1 || updated.listenPort > 65535) throw new IllegalArgumentException("HTTP v1 监听端口必须为 1-65535");
         if (updated.webPort < 1 || updated.webPort > 65535) throw new IllegalArgumentException("Web 端口必须为 1-65535");
         if (updated.webUsername == null || updated.webUsername.isBlank()) throw new IllegalArgumentException("网页登录用户名不能为空");
         if (updated.webSessionTimeoutMillis < 5 * 60 * 1000L) throw new IllegalArgumentException("会话时长不能少于 5 分钟");
+        if (updated.renderWidth < 64 || updated.renderWidth > 4096 || updated.renderHeight < 64 || updated.renderHeight > 4096)
+            throw new IllegalArgumentException("渲染分辨率宽和高必须为 64-4096");
+        if (updated.renderIdleStopMillis < 0) throw new IllegalArgumentException("空闲关闭时间不能为负数");
+        if (updated.maxConcurrentRenders < 1 || updated.maxConcurrentRenders > 4) throw new IllegalArgumentException("并行客户端数必须为 1-4");
         if (updated.maxFileSizeKb < 1 || updated.privateMaxFileSizeKb < 1) throw new IllegalArgumentException("全局文件大小上限必须为正整数 KB");
+        if (updated.maxRequestBytes < 1024L * 1024L) throw new IllegalArgumentException("最大请求大小不能小于 1 MB");
+        if (updated.maxQueuedRequestBytes < 0) throw new IllegalArgumentException("队列投影数据上限不能为负数");
+        if (updated.maxClockSkewSeconds < 0) throw new IllegalArgumentException("时间偏差不能为负数");
         if (updated.memoryRestartThresholdBytes < 0) throw new IllegalArgumentException("Minecraft 运行时内存阈值不能为负数");
         if (updated.runtimeRecycleAfterTasks < 0 || updated.runtimeRecycleAfterTasks > 1_000_000)
             throw new IllegalArgumentException("每客户端任务数回收范围必须为 0-1000000");
+        if (updated.nightVisionLevel < 1) updated.nightVisionLevel = 1;
+        if (updated.nightVisionLevel > 15) updated.nightVisionLevel = 15;
+        updated.cloudMergeLayout = AgentConfig.normalizeImageSendLayout(updated.cloudMergeLayout);
         if (updated.projectionSearchResultLimit < 1 || updated.projectionSearchResultLimit > 100) throw new IllegalArgumentException("搜索结果数量必须为 1-100");
         if (updated.cacheRecentImageMaxBytes < 0 || updated.cacheHistoricalImageMaxBytes < 0) throw new IllegalArgumentException("近期和历史图片缓存上限不能为负数");
         if (updated.cacheImageMinProjectionBytes < 0 || updated.cacheImageMinCalls < 0) throw new IllegalArgumentException("图片缓存条件不能为负数");
@@ -189,6 +214,7 @@ final class WebAdminServer implements AutoCloseable {
         OfficialSlashCommandPanels.validateConfiguredNames(updated);
         boolean restartRequired = !java.util.Objects.equals(oldBindHost, updated.webBindHost) || oldPort != updated.webPort
                 || config.webEnabled != updated.webEnabled
+                || !java.util.Objects.equals(oldListenHost, updated.listenHost) || oldListenPort != updated.listenPort
                 || !java.util.Objects.equals(oldCacheDirectory, updated.cacheDirectory)
                 || !java.util.Objects.equals(oldJavaPath, updated.javaPath)
                 || oldConcurrentRenders != updated.maxConcurrentRenders;
@@ -228,6 +254,11 @@ final class WebAdminServer implements AutoCloseable {
     private void status(HttpExchange exchange) throws IOException {
         JsonObject result = new JsonObject();
         result.addProperty("version", Main.VERSION); result.addProperty("web", "http://" + config.webBindHost + ":" + config.webPort + "/");
+        result.addProperty("runtimeAlive", renderer.runtime().isAlive());
+        result.addProperty("draining", renderer.isDraining());
+        result.addProperty("currentStage", renderer.currentStage());
+        result.addProperty("maxCompletedTasks", renderer.runtime().maxCompletedRenderTasks());
+        result.addProperty("cloudEnabled", config.cloudEnabled);
         result.addProperty("queueLength", renderer.queueLength()); result.addProperty("queuedRequestBytes", renderer.retainedRequestBytes());
         result.addProperty("queuedRequestLimitBytes", config.maxQueuedRequestBytes); result.addProperty("busy", renderer.isBusy());
         result.addProperty("memoryRestartThresholdBytes", config.memoryRestartThresholdBytes);
@@ -248,6 +279,12 @@ final class WebAdminServer implements AutoCloseable {
         result.addProperty("attachmentDownloadTotalBytes", attachment.totalBytes()); result.addProperty("attachmentDownloadError", attachment.error());
         JsonArray accounts = new JsonArray(); for (BotStatus item : bots.statuses()) { JsonObject value = new JsonObject(); value.addProperty("id", item.profileId()); value.addProperty("name", item.name()); value.addProperty("type", item.type()); value.addProperty("enabled", item.enabled()); value.addProperty("connected", item.connected()); value.addProperty("state", item.state()); value.addProperty("reconnects", item.reconnects()); value.addProperty("lastError", item.lastError()); accounts.add(value); } result.add("accounts", accounts);
         json(exchange, 200, result);
+    }
+
+    private void cancelRender(HttpExchange exchange) throws IOException {
+        if (!"POST".equals(exchange.getRequestMethod())) { json(exchange, 405, error("method not allowed")); return; }
+        renderer.cancelAll();
+        json(exchange, 200, ok());
     }
 
     private void logs(HttpExchange exchange) throws IOException {
@@ -371,6 +408,22 @@ final class WebAdminServer implements AutoCloseable {
             json(exchange, 200, response);
         } finally {
             Files.deleteIfExists(temporary);
+        }
+    }
+
+    private void exportCache(HttpExchange exchange) throws IOException {
+        if (!"GET".equals(exchange.getRequestMethod())) { json(exchange, 405, error("method not allowed")); return; }
+        Path archive = ProjectionArchiveExporter.export(renderer.cacheDirectory(), config.exportKeepHashDirectories);
+        try {
+            long size = Files.size(archive);
+            exchange.getResponseHeaders().set("Content-Type", "application/zip");
+            exchange.getResponseHeaders().set("Content-Disposition", "attachment; filename=\"litematic-cache-projections.zip\"");
+            exchange.sendResponseHeaders(200, size);
+            try (var input = Files.newInputStream(archive); var output = exchange.getResponseBody()) {
+                input.transferTo(output);
+            }
+        } finally {
+            Files.deleteIfExists(archive);
         }
     }
 

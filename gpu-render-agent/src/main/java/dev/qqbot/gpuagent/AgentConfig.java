@@ -44,7 +44,7 @@ public final class AgentConfig {
     /** 渲染分辨率（全局默认宽/高），主界面可改。 */
     public int renderWidth = 2048;
     public int renderHeight = 2048;
-    /** MP4 环绕视频参数；FFmpeg 路径为空时从系统 PATH 查找。 */
+    /** MP4 环绕视频参数（仅 MP4 导出需要 GPU）；FFmpeg 路径为空时从系统 PATH 查找。 */
     public String ffmpegPath = "";
     public int videoWidth = 1280;
     public int videoHeight = 720;
@@ -498,6 +498,8 @@ public final class AgentConfig {
         if (config.nightVisionLevel < 1) config.nightVisionLevel = 1;
         if (config.nightVisionLevel > 15) config.nightVisionLevel = 15;
         config.cloudMergeLayout = normalizeImageSendLayout(config.cloudMergeLayout);
+        if (config.listenHost == null || config.listenHost.isBlank()) config.listenHost = "127.0.0.1";
+        if (config.listenPort < 1 || config.listenPort > 65535) config.listenPort = 39080;
         if (config.webBindHost == null || config.webBindHost.isBlank()) config.webBindHost = "0.0.0.0";
         if (config.webPort < 1 || config.webPort > 65535) config.webPort = 2618;
         if (config.webUsername == null || config.webUsername.isBlank()) config.webUsername = "admin";
