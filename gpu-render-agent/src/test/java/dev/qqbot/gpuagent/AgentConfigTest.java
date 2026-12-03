@@ -337,6 +337,31 @@ class AgentConfigTest {
         }
     }
 
+    @Test
+    void normalizesDualEngineAndMemorySettings() throws Exception {
+        Path file = Files.createTempFile("litematic-agent-dual-engine", ".json");
+        try {
+            Files.writeString(file, "{}");
+            AgentConfig defaults = AgentConfig.load(file);
+            assertEquals("auto", defaults.renderEngine);
+            assertEquals(2560, defaults.runtimeMaxHeapMb);
+            assertFalse(defaults.aotCacheEnabled);
+
+            Files.writeString(file, "{\"webPassword\":\"secret\",\"renderEngine\":\"CLIENT\",\"runtimeMaxHeapMb\":512,\"aotCacheEnabled\":true}");
+            AgentConfig custom = AgentConfig.load(file);
+            assertEquals("client", custom.renderEngine);
+            assertEquals(1024, custom.runtimeMaxHeapMb);
+            assertTrue(custom.aotCacheEnabled);
+
+            Files.writeString(file, "{\"webPassword\":\"secret\",\"renderEngine\":\"unknown\",\"runtimeMaxHeapMb\":99999}");
+            AgentConfig clamped = AgentConfig.load(file);
+            assertEquals("auto", clamped.renderEngine);
+            assertEquals(16384, clamped.runtimeMaxHeapMb);
+        } finally {
+            Files.deleteIfExists(file);
+        }
+    }
+
     private static AgentConfig.CommandDefinition command(AgentConfig config, String id) {
         return config.commands.stream().filter(item -> id.equals(item.id)).findFirst().orElseThrow();
     }

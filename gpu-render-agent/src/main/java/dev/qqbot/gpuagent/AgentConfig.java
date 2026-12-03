@@ -52,6 +52,12 @@ public final class AgentConfig {
     public int videoFramesPerSecond = 24;
     /** 持久化的视角列表。 */
     public List<ViewEntry> views = new ArrayList<>();
+    /** 渲染引擎：auto=自动协同（纯净方块走内置平滑光照，含实体/容器走 MC 客户端），client=强制客户端，standalone=强制内置引擎。 */
+    public String renderEngine = "auto";
+    /** Minecraft 客户端最大堆内存 (MB)，配合 ZGC 空闲归还。 */
+    public int runtimeMaxHeapMb = 2560;
+    /** 是否使用外部预构建的 Java AOT 类缓存加速（实验项，默认关闭）。 */
+    public boolean aotCacheEnabled = false;
     /** 渲染运行时空闲多久后自动关闭（毫秒）；0 = 不自动关闭。 */
     public int renderIdleStopMillis = 300_000;
     /** 并行渲染数：同时运行的 Minecraft 渲染客户端数量（1-4，默认 1）。 */
@@ -62,6 +68,18 @@ public final class AgentConfig {
     public boolean nightVisionEnabled = false;
     /** 夜视光照等级（1-15，15 = Minecraft 满亮度）。 */
     public int nightVisionLevel = 15;
+    /** 是否在渲染图中启用方块高亮（发光轮廓）；默认关闭。 */
+    public boolean blockHighlightEnabled = false;
+    /** 高亮模式：all=整体轮廓发光（默认），rules=指定方块穿墙发光。 */
+    public String blockHighlightMode = "all";
+    /** 方块高亮默认颜色（十六进制 RGB，默认白色 #FFFFFF）。 */
+    public String blockHighlightDefaultColor = "#FFFFFF";
+    /** 轮廓实线核心粗细（0.5-5.0，默认 1.0）。 */
+    public double blockHighlightThickness = 1.0;
+    /** 外发光扩散范围（0.0-20.0，默认 3.0）。 */
+    public double blockHighlightSpread = 3.0;
+    /** 方块高亮规则列表（按方块 ID 或通配符指定高亮方块与颜色）。 */
+    public List<BlockHighlightRule> blockHighlightRules = new ArrayList<>();
     /** 云端多视角结果的拼接方向。 */
     public String cloudMergeLayout = "horizontal";
     /** 本地批量渲染是否额外生成一张多视角拼接图；默认关闭以保持原有输出。 */
@@ -311,6 +329,8 @@ public final class AgentConfig {
         public boolean successNotice = true;
         /** 渲染图发送方式：horizontal/vertical 为拼接，separate 为逐张发送。 */
         public String imageSendLayout = "horizontal";
+        /** 当拼图超过 9.8MB 时自动压缩为小于 9.8MB 再发送（官方 QQ 默认开启，自建 QQ 默认关闭）。 */
+        public Boolean compressOversizedCollage = null;
         /** 账号级群文件上限（KB）；0 = 跟随全局 maxFileSizeKb。 */
         public long maxFileSizeKb = 0;
         /** 账号级私聊文件上限（KB）；0 = 跟随全局 privateMaxFileSizeKb。 */
@@ -333,10 +353,17 @@ public final class AgentConfig {
             groupMessageMode = groupMessageMode.toLowerCase(java.util.Locale.ROOT);
             if (!"forward".equalsIgnoreCase(sendMode)) sendMode = "combined";
             imageSendLayout = normalizeImageSendLayout(imageSendLayout);
+            if (compressOversizedCollage == null) {
+                compressOversizedCollage = "official".equalsIgnoreCase(type);
+            }
             if (groupWhitelist == null) groupWhitelist = new ArrayList<>();
             if (groupBlacklist == null) groupBlacklist = new ArrayList<>();
             if (maxFileSizeKb < 0) maxFileSizeKb = 0;
             if (privateMaxFileSizeKb < 0) privateMaxFileSizeKb = 0;
+        }
+
+        public boolean shouldCompressOversizedCollage() {
+            return compressOversizedCollage != null ? compressOversizedCollage : "official".equalsIgnoreCase(type);
         }
     }
 
@@ -440,6 +467,15 @@ public final class AgentConfig {
         if (config == null) config = new AgentConfig();
         if (raw == null || !raw.has("nightVisionEnabled")) config.nightVisionEnabled = false;
         if (raw == null || !raw.has("nightVisionLevel")) config.nightVisionLevel = 15;
+        if (raw == null || !raw.has("blockHighlightEnabled")) config.blockHighlightEnabled = false;
+        if (raw == null || !raw.has("blockHighlightMode")) config.blockHighlightMode = "all";
+        if (raw == null || !raw.has("blockHighlightDefaultColor")) config.blockHighlightDefaultColor = "#FFFFFF";
+        if (raw == null || !raw.has("aotCacheEnabled")) config.aotCacheEnabled = false;
+        if (raw == null || !raw.has("runtimeMaxHeapMb")) config.runtimeMaxHeapMb = 2560;
+        config.renderEngine = normalizeRenderEngine(config.renderEngine);
+        config.normalizeBlockHighlightSettings();
+        if (config.runtimeMaxHeapMb < 1024) config.runtimeMaxHeapMb = 1024;
+        if (config.runtimeMaxHeapMb > 16384) config.runtimeMaxHeapMb = 16384;
         if (raw == null || !raw.has("maxQueuedRequestBytes")) config.maxQueuedRequestBytes = 512L * 1024 * 1024;
         if (raw == null || !raw.has("cacheRecentImageMaxBytes") || !raw.has("cacheHistoricalImageMaxBytes")) {
             long legacyMaximum = raw != null && raw.has("cacheMaxBytes")
@@ -555,6 +591,13 @@ public final class AgentConfig {
 
     private transient boolean generatedWebPassword;
 
+    static String normalizeRenderEngine(String value) {
+        if (value == null) return "auto";
+        String lower = value.trim().toLowerCase(Locale.ROOT);
+        if ("client".equals(lower) || "standalone".equals(lower)) return lower;
+        return "auto";
+    }
+
     public boolean generatedWebPassword() { return generatedWebPassword; }
 
     /** 允许本机 GUI 在不经过 Web 登录的情况下修改管理后台密码。 */
@@ -601,6 +644,7 @@ public final class AgentConfig {
     public void save(Path file) throws IOException {
         validateVideoSettings();
         normalizeCommandDefinitions();
+        normalizeBlockHighlightSettings();
         Files.createDirectories(file.toAbsolutePath().getParent());
         Path temporary = file.resolveSibling(file.getFileName() + ".tmp");
         Files.writeString(temporary, GSON.toJson(this));
@@ -609,6 +653,117 @@ public final class AgentConfig {
                     java.nio.file.StandardCopyOption.REPLACE_EXISTING);
         } catch (java.nio.file.AtomicMoveNotSupportedException ignored) {
             Files.move(temporary, file, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        }
+    }
+
+    public static String normalizeBlockHighlightMode(String value) {
+        if (value == null) return "all";
+        return "rules".equalsIgnoreCase(value.trim()) ? "rules" : "all";
+    }
+
+    public void normalizeBlockHighlightSettings() {
+        blockHighlightMode = normalizeBlockHighlightMode(blockHighlightMode);
+        blockHighlightDefaultColor = normalizeHexColor(blockHighlightDefaultColor, "#FFFFFF");
+        blockHighlightThickness = clampHighlightThickness(blockHighlightThickness);
+        blockHighlightSpread = clampHighlightSpread(blockHighlightSpread);
+        if (blockHighlightRules == null) {
+            blockHighlightRules = new ArrayList<>();
+            return;
+        }
+        List<BlockHighlightRule> normalized = new ArrayList<>();
+        java.util.HashSet<String> seen = new java.util.HashSet<>();
+        for (BlockHighlightRule rule : blockHighlightRules) {
+            if (rule == null) continue;
+            rule.normalize();
+            if (rule.blockId.isEmpty() || !seen.add(rule.blockId)) continue;
+            normalized.add(rule);
+        }
+        blockHighlightRules = normalized;
+    }
+
+    public static double clampHighlightThickness(double value) {
+        if (!Double.isFinite(value)) return 1.0;
+        double clamped = Math.max(0.5, Math.min(5.0, value));
+        return Math.round(clamped * 100.0) / 100.0;
+    }
+
+    public static double clampHighlightSpread(double value) {
+        if (!Double.isFinite(value)) return 3.0;
+        double clamped = Math.max(0.0, Math.min(20.0, value));
+        return Math.round(clamped * 100.0) / 100.0;
+    }
+
+    public float blockHighlightThicknessFloat() {
+        return (float) clampHighlightThickness(blockHighlightThickness);
+    }
+
+    public float blockHighlightSpreadFloat() {
+        return (float) clampHighlightSpread(blockHighlightSpread);
+    }
+
+    public int blockHighlightDefaultColorArgb() {
+        return dev.qqbot.standalone.BlockHighlightRule.parseColorArgb(
+                blockHighlightDefaultColor, dev.qqbot.standalone.BlockHighlightRule.DEFAULT_COLOR_ARGB);
+    }
+
+    public dev.qqbot.standalone.BlockHighlightMode effectiveBlockHighlightMode() {
+        if (!blockHighlightEnabled) {
+            return dev.qqbot.standalone.BlockHighlightMode.OFF;
+        }
+        if ("all".equals(normalizeBlockHighlightMode(blockHighlightMode))) {
+            return dev.qqbot.standalone.BlockHighlightMode.ALL;
+        }
+        return activeBlockHighlights().isEmpty()
+                ? dev.qqbot.standalone.BlockHighlightMode.OFF
+                : dev.qqbot.standalone.BlockHighlightMode.RULES;
+    }
+
+    public List<dev.qqbot.standalone.BlockHighlightRule> activeBlockHighlights() {
+        if (!blockHighlightEnabled || blockHighlightRules == null || blockHighlightRules.isEmpty()) {
+            return List.of();
+        }
+        int defaultArgb = blockHighlightDefaultColorArgb();
+        List<dev.qqbot.standalone.BlockHighlightRule> active = new ArrayList<>();
+        java.util.HashSet<String> seen = new java.util.HashSet<>();
+        for (BlockHighlightRule rule : blockHighlightRules) {
+            if (rule == null || !rule.enabled) continue;
+            String normalizedId = dev.qqbot.standalone.BlockHighlightRule.normalizePattern(rule.blockId);
+            if (normalizedId.isEmpty() || !seen.add(normalizedId)) continue;
+            int colorArgb = dev.qqbot.standalone.BlockHighlightRule.parseColorArgb(rule.color, defaultArgb);
+            active.add(new dev.qqbot.standalone.BlockHighlightRule(normalizedId, colorArgb));
+        }
+        return List.copyOf(active);
+    }
+
+    static String normalizeHexColor(String input, String fallback) {
+        if (input == null || input.isBlank()) return fallback;
+        String trimmed = input.trim();
+        if (trimmed.startsWith("#")) trimmed = trimmed.substring(1);
+        if (trimmed.length() == 8 && trimmed.matches("[0-9a-fA-F]{8}")) {
+            trimmed = trimmed.substring(2);
+        }
+        if (trimmed.length() == 6 && trimmed.matches("[0-9a-fA-F]{6}")) {
+            return "#" + trimmed.toUpperCase(Locale.ROOT);
+        }
+        return fallback;
+    }
+
+    public static final class BlockHighlightRule {
+        public String blockId = "";
+        public String color = "";
+        public boolean enabled = true;
+
+        public BlockHighlightRule() {}
+
+        public BlockHighlightRule(String blockId, String color, boolean enabled) {
+            this.blockId = blockId == null ? "" : blockId;
+            this.color = color == null ? "" : color;
+            this.enabled = enabled;
+        }
+
+        public void normalize() {
+            blockId = dev.qqbot.standalone.BlockHighlightRule.normalizePattern(blockId);
+            color = color == null || color.isBlank() ? "" : normalizeHexColor(color, "");
         }
     }
 

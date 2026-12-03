@@ -43,13 +43,11 @@ final class MemoryWatchdog {
         if (closed.get()) return;
         boolean enabled = config.memoryRestartThresholdBytes > 0 || config.runtimeRecycleAfterTasks > 0;
         if (!enabled) {
-            log.accept("运行时自动回收已关闭（内存阈值和任务数回收均为 0）");
+            log.accept("内存自动管理已关闭（内存阈值均为 0）");
         } else {
-            log.accept("运行时内存管理已启动：Minecraft 进程内存阈值 "
+            log.accept("内存监控已启动：双引擎协同（内置平滑光照 + MC 26.3 客户端），进程内存阈值 "
                     + (config.memoryRestartThresholdBytes > 0 ? formatBytes(config.memoryRestartThresholdBytes) : "关闭")
-                    + "，每个客户端处理 "
-                    + (config.runtimeRecycleAfterTasks > 0 ? config.runtimeRecycleAfterTasks + " 个任务后轮换" : "不按任务数轮换")
-                    + "；不设时间冷却，当前任务完成后回收客户端并继续队列");
+                    + "，客户端轮换 " + (config.runtimeRecycleAfterTasks > 0 ? config.runtimeRecycleAfterTasks + " 任务" : "关闭"));
         }
         renderer.setDrainCompleteListener(this::restartProgram);
         scheduler.scheduleWithFixedDelay(this::check, CHECK_INTERVAL_SECONDS, CHECK_INTERVAL_SECONDS, TimeUnit.SECONDS);
@@ -82,7 +80,7 @@ final class MemoryWatchdog {
                 if (!agentPressureLogged) {
                     agentPressureLogged = true;
                     log.accept("Agent 进程内存 " + formatBytes(lastReportedAgentBytes)
-                            + " 高于运行时阈值；Minecraft 客户端回收不会释放 Agent 内存，请依据诊断日志定位 Agent 保留对象");
+                            + " 高于设定阈值，排空当前队列后可自动释放纹理与模型缓存");
                 }
             } else if (threshold <= 0 || lastReportedAgentBytes >= 0
                     && lastReportedAgentBytes < threshold - threshold / 4) {

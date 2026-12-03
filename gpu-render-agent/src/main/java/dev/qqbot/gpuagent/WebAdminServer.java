@@ -72,6 +72,7 @@ final class WebAdminServer implements AutoCloseable {
             if ("/api/auth/change-password".equals(path)) { changePassword(exchange); return; }
             if ("/api/auth/change-username".equals(path)) { changeUsername(exchange); return; }
             if ("/api/config".equals(path)) { config(exchange); return; }
+            if ("/api/blocks".equals(path)) { blocksCatalog(exchange); return; }
             if ("/api/commands/sync".equals(path)) { syncCommands(exchange); return; }
             if ("/api/status".equals(path)) { status(exchange); return; }
             if ("/api/render/cancel".equals(path)) { cancelRender(exchange); return; }
@@ -199,6 +200,9 @@ final class WebAdminServer implements AutoCloseable {
             throw new IllegalArgumentException("每客户端任务数回收范围必须为 0-1000000");
         if (updated.nightVisionLevel < 1) updated.nightVisionLevel = 1;
         if (updated.nightVisionLevel > 15) updated.nightVisionLevel = 15;
+        updated.renderEngine = AgentConfig.normalizeRenderEngine(updated.renderEngine);
+        if (updated.runtimeMaxHeapMb < 1024 || updated.runtimeMaxHeapMb > 16384)
+            throw new IllegalArgumentException("MC 客户端最大堆内存必须为 1024-16384 MB");
         updated.cloudMergeLayout = AgentConfig.normalizeImageSendLayout(updated.cloudMergeLayout);
         if (updated.projectionSearchResultLimit < 1 || updated.projectionSearchResultLimit > 100) throw new IllegalArgumentException("搜索结果数量必须为 1-100");
         if (updated.cacheRecentImageMaxBytes < 0 || updated.cacheHistoricalImageMaxBytes < 0) throw new IllegalArgumentException("近期和历史图片缓存上限不能为负数");
@@ -208,6 +212,7 @@ final class WebAdminServer implements AutoCloseable {
                 && !"image".equalsIgnoreCase(updated.metadataFormat)) updated.metadataFormat = "full";
         if (updated.botProfiles != null) for (AgentConfig.BotProfile profile : updated.botProfiles) if (profile != null) profile.normalize();
         updated.normalizeCommandDefinitions();
+        updated.normalizeBlockHighlightSettings();
         updated.validateRenderActionSettings();
         updated.validateRenderLimits();
         updated.validateVideoSettings();
@@ -245,6 +250,36 @@ final class WebAdminServer implements AutoCloseable {
         JsonObject result = ok(); result.addProperty("restartRequired", restartRequired); json(exchange, 200, result);
     }
 
+    private volatile List<String> cachedBlockIds;
+
+    private void blocksCatalog(HttpExchange exchange) throws IOException {
+        if (!"GET".equals(exchange.getRequestMethod())) { json(exchange, 405, error("method not allowed")); return; }
+        List<String> ids = cachedBlockIds;
+        if (ids == null) {
+            try (var stream = WebAdminServer.class.getResourceAsStream("/dev/qqbot/gpuagent/minecraft-26.3-block-item-map.json")) {
+                if (stream == null) {
+                    ids = List.of();
+                } else {
+                    JsonObject rootObj = Protocol.GSON.fromJson(new String(stream.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8), JsonObject.class);
+                    JsonObject blocksObj = rootObj == null ? null : rootObj.getAsJsonObject("blocks");
+                    List<String> list = new ArrayList<>();
+                    if (blocksObj != null) {
+                        for (String key : blocksObj.keySet()) {
+                            if ("minecraft:air".equals(key) || "minecraft:cave_air".equals(key) || "minecraft:void_air".equals(key)) continue;
+                            list.add(key);
+                        }
+                        java.util.Collections.sort(list);
+                    }
+                    ids = List.copyOf(list);
+                }
+            }
+            cachedBlockIds = ids;
+        }
+        JsonObject result = ok();
+        result.add("blocks", Protocol.GSON.toJsonTree(ids));
+        json(exchange, 200, result);
+    }
+
     private void syncCommands(HttpExchange exchange) throws IOException {
         if (!"POST".equals(exchange.getRequestMethod())) { json(exchange, 405, error("method not allowed")); return; }
         bots.syncOfficialCommandPanels();
@@ -268,7 +303,21 @@ final class WebAdminServer implements AutoCloseable {
         result.addProperty("runtimeMemoryBytes", watchdog == null ? -1 : watchdog.lastReportedRuntimeBytes());
         result.addProperty("currentFile", renderer.currentFile() == null ? "" : renderer.currentFile()); result.addProperty("cacheDirectory", renderer.cacheDirectory().toString());
         RenderModels.RuntimeStatus runtime = renderer.runtime().currentStatus();
-        if (runtime != null) { result.addProperty("runtimeReady", runtime.ready()); result.addProperty("gpu", runtime.gpu()); result.addProperty("minecraftVersion", runtime.minecraftVersion()); result.addProperty("stage", runtime.stage()); result.addProperty("progress", runtime.progress()); }
+        if (runtime != null) {
+            result.addProperty("runtimeMode", "client");
+            result.addProperty("runtimeReady", runtime.ready());
+            result.addProperty("gpu", runtime.gpu());
+            result.addProperty("minecraftVersion", runtime.minecraftVersion());
+            result.addProperty("stage", runtime.stage());
+            result.addProperty("progress", runtime.progress());
+        } else {
+            result.addProperty("runtimeMode", AgentConfig.normalizeRenderEngine(config.renderEngine));
+            result.addProperty("runtimeReady", true);
+            result.addProperty("gpu", "双引擎就绪（平滑光照 + 按需 MC 客户端）");
+            result.addProperty("minecraftVersion", "built-in-26.2 + MC-26.3");
+            result.addProperty("stage", renderer.isBusy() && !renderer.currentStage().isBlank() ? renderer.currentStage() : "就绪");
+            result.addProperty("progress", 1.0);
+        }
         RuntimeInstaller.InstallProgress install = renderer.runtime().installProgress();
         result.addProperty("installStage", install.stage()); result.addProperty("installFile", install.currentFile());
         result.addProperty("installProgress", install.fraction()); result.addProperty("installCompletedBytes", install.completedBytes());
@@ -359,26 +408,30 @@ final class WebAdminServer implements AutoCloseable {
         JsonObject body = parseBody(exchange, MAX_RUNTIME_CLIENT_REQUEST_BYTES);
         String filename = safeFilename(string(body, "filename"));
         String encoded = string(body, "base64");
-        if (filename.isBlank() || !filename.toLowerCase(java.util.Locale.ROOT).endsWith(".jar") || encoded.isBlank()) {
-            throw new IllegalArgumentException("请上传 .jar 格式的 Minecraft 26.3 客户端");
+        String lower = filename.toLowerCase(java.util.Locale.ROOT);
+        if (filename.isBlank() || (!lower.endsWith(".jar") && !lower.endsWith(".zip")) || encoded.isBlank()) {
+            throw new IllegalArgumentException("请上传 .jar 或 .zip 格式的基础材质包 / 客户端");
         }
         byte[] bytes;
         try { bytes = Base64.getDecoder().decode(encoded); }
-        catch (IllegalArgumentException error) { throw new IllegalArgumentException("客户端文件不是有效的 Base64 数据", error); }
-        if (bytes.length > 300 * 1024 * 1024) throw new IllegalArgumentException("客户端 JAR 超过 300 MB");
+        catch (IllegalArgumentException error) { throw new IllegalArgumentException("上传文件不是有效的 Base64 数据", error); }
+        if (bytes.length > 300 * 1024 * 1024) throw new IllegalArgumentException("上传文件超过 300 MB");
         Path directory = root.resolve("imports"); Files.createDirectories(directory);
-        Path target = directory.resolve("minecraft-26.3-client.jar");
-        Path temporary = directory.resolve("minecraft-26.3-client.jar.part");
+        String ext = lower.endsWith(".zip") ? ".zip" : ".jar";
+        Path target = directory.resolve("custom-vanilla" + ext);
+        Path temporary = directory.resolve("custom-vanilla" + ext + ".part");
         Files.write(temporary, bytes);
-        if (!isZipFile(temporary)) { Files.deleteIfExists(temporary); throw new IllegalArgumentException("上传文件不是有效的 JAR"); }
+        if (!isZipFile(temporary)) { Files.deleteIfExists(temporary); throw new IllegalArgumentException("上传文件不是有效的 ZIP/JAR"); }
         Files.move(temporary, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-        config.localMinecraftClientPath = target.toAbsolutePath().toString(); config.save(configPath);
-        log.accept("已导入本地 Minecraft 26.3 客户端：" + filename + "，将使用它准备内置运行时");
-        Thread.startVirtualThread(() -> {
-            try { renderer.runtime().importLocalClient(target); log.accept("本地 Minecraft 26.3 客户端已准备完成"); }
-            catch (Throwable error) { log.accept("本地 Minecraft 客户端准备失败：" + error.getMessage()); }
-        });
-        JsonObject result = ok(); result.addProperty("path", target.toString()); result.addProperty("message", "文件已导入，正在准备运行时，可在状态页查看进度"); json(exchange, 200, result);
+        try {
+            renderer.runtime().importLocalClient(target);
+            config.localMinecraftClientPath = target.toAbsolutePath().toString(); config.save(configPath);
+            log.accept("已导入自定义基础材质包：" + filename + "（免客户端即时生效）");
+            JsonObject result = ok(); result.addProperty("path", target.toString()); result.addProperty("message", "自定义基础材质已导入并生效"); json(exchange, 200, result);
+        } catch (Throwable error) {
+            Files.deleteIfExists(target);
+            throw new IllegalArgumentException("导入基础材质失败：" + error.getMessage(), error);
+        }
     }
 
     private void importCache(HttpExchange exchange) throws IOException {

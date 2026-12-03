@@ -36,19 +36,38 @@ final class ModelResolver {
     private record ModelRef(String id, int xRotation, int yRotation, boolean uvLock) {}
     private record ModelData(Map<String, String> textures, JsonArray elements) {}
 
+    private static final HttpClient SKIN_HTTP = HttpClient.newBuilder()
+            .connectTimeout(Duration.ofMillis(2000))
+            .followRedirects(HttpClient.Redirect.NORMAL)
+            .build();
+
     private final ResourcePacks resources;
     private final Map<Litematic.BlockState, BakedModel> bakedStates = new ConcurrentHashMap<>();
+    private final Map<String, BakedModel> bakedEntityVariants = new ConcurrentHashMap<>();
+    private final Map<Litematic.BlockState, Boolean> opaqueCache = new ConcurrentHashMap<>();
+    private final Map<Litematic.BlockState, Boolean> translucentCache = new ConcurrentHashMap<>();
     private final Map<String, ModelData> models = new ConcurrentHashMap<>();
     private final Map<String, BufferedImage> processedTextures = new ConcurrentHashMap<>();
     private final Map<String, Optional<BufferedImage>> remoteTextures = new ConcurrentHashMap<>();
     private final Map<String, DiagnosticCounter> diagnostics = new ConcurrentHashMap<>();
+    private volatile BakedModel cachedWaterloggedModel;
 
     ModelResolver(ResourcePacks resources) {
         this.resources = resources;
     }
 
+    ResourcePacks resources() {
+        return resources;
+    }
+
     BakedModel resolve(Litematic.BlockState state) {
         return bakedStates.computeIfAbsent(state, this::bakeState);
+    }
+
+    BakedModel resolveModel(String modelId) {
+        return bakedEntityVariants.computeIfAbsent("model|" + modelId,
+                ignored -> new BakedModel(List.copyOf(bakeModel(new ModelRef(modelId, 0, 0, false),
+                        new Litematic.BlockState(modelId, Map.of())))));
     }
 
     List<Diagnostic> diagnostics() {
@@ -74,21 +93,64 @@ final class ModelResolver {
 
     BakedModel resolve(Litematic.BlockState state, Litematic.BlockEntity blockEntity) {
         String path = Identifier.parse(state.name()).path;
-        if (isHead(path)) return headModel(state, blockEntity);
-        if (path.endsWith("_banner")) return bannerModel(state, blockEntity);
+        if (isHead(path)) {
+            String skinKey = path.startsWith("player_") && blockEntity != null ? skinUrl(blockEntity.data()) : null;
+            String key = "head|" + path + "|" + state.properties().getOrDefault("facing", "") + "|"
+                    + state.properties().getOrDefault("rotation", "") + "|" + (skinKey == null ? "" : skinKey);
+            return bakedEntityVariants.computeIfAbsent(key, ignored -> headModel(state, blockEntity));
+        }
+        if (path.endsWith("_banner")) {
+            String dataKey = bannerDataKey(blockEntity);
+            String key = "banner|" + path + "|" + state.properties().getOrDefault("facing", "") + "|"
+                    + state.properties().getOrDefault("rotation", "") + "|" + dataKey;
+            return bakedEntityVariants.computeIfAbsent(key, ignored -> bannerModel(state, blockEntity));
+        }
         return resolve(state);
     }
 
     boolean isOpaque(Litematic.BlockState state) {
-        String name = state.name();
+        if (state == null) return false;
+        return opaqueCache.computeIfAbsent(state, ModelResolver::computeOpaque);
+    }
+
+    private static boolean computeOpaque(Litematic.BlockState state) {
+        String path = Identifier.parse(state.name()).path;
+        if (path.equals("grass_block") || path.equals("mycelium") || path.equals("podzol")
+                || path.equals("barrel") || path.equals("packed_ice") || path.equals("blue_ice")) {
+            return true;
+        }
+        if (path.equals("ice") || path.equals("frosted_ice")) {
+            return false;
+        }
+        if (path.endsWith("_slab")) {
+            return "double".equals(state.properties().get("type"));
+        }
+        if (path.equals("snow")) {
+            return "8".equals(state.properties().get("layers"));
+        }
+        if (path.equals("piston") || path.equals("sticky_piston")) {
+            return !"true".equals(state.properties().get("extended"));
+        }
         String[] transparent = {
-            "air", "glass", "water", "lava", "leaves", "wire", "torch", "rail", "flower", "sapling",
-            "grass", "vine", "mushroom", "carpet", "slab", "stairs", "fence", "wall", "pane", "door",
+            "air", "glass", "water", "lava", "bubble_column", "slime_block", "honey_block",
+            "leaves", "wire", "torch", "rail", "flower", "sapling",
+            "short_grass", "tall_grass", "seagrass", "fern", "bush", "vine", "mushroom",
+            "carpet", "slab", "stairs", "fence", "wall", "pane", "door",
             "trapdoor", "button", "lever", "pressure_plate", "repeater", "comparator", "hopper", "chest",
             "shulker", "sign", "banner", "chain", "lantern", "scaffolding", "candle", "rod", "anvil",
-            "piston_head", "moving_piston", "end_portal", "nether_portal", "snow", "bed", "cauldron"
+            "piston_head", "moving_piston", "end_portal", "nether_portal", "snow", "bed", "cauldron",
+            "copper_grate", "spawner", "trial_spawner", "vault", "mangrove_roots", "beacon", "conduit",
+            "bamboo", "cactus", "cake", "composter", "lectern", "enchanting_table", "end_portal_frame",
+            "brewing_stand", "bell", "grindstone", "stonecutter", "daylight_detector", "sculk_sensor",
+            "calibrated_sculk_sensor", "sculk_shrieker", "sculk_vein", "lightning_rod", "end_rod",
+            "amethyst", "pointed_dripstone", "flower_pot", "potted_", "head", "skull", "decorated_pot",
+            "campfire", "fire", "cobweb", "ladder", "tripwire", "string", "iron_bars", "glow_lichen",
+            "hanging_roots", "azalea", "kelp", "coral", "sea_pickle", "egg", "frogspawn", "pink_petals",
+            "lily_pad", "sugar_cane", "wheat", "carrots", "potatoes", "beetroots", "nether_wart",
+            "cocoa", "sweet_berry", "stem", "dripleaf", "spore_blossom", "farmland", "dirt_path",
+            "structure_void", "light", "barrier", "heavy_core"
         };
-        for (String token : transparent) if (name.contains(token)) return false;
+        for (String token : transparent) if (path.contains(token)) return false;
         return true;
     }
 
@@ -97,14 +159,38 @@ final class ModelResolver {
         String name = state.name();
         String neighborName = neighbor.name();
         if (name.equals(neighborName) && isSelfCullingTranslucent(name)) return true;
-        return isWater(name) && isWater(neighborName) || isLava(name) && isLava(neighborName);
+        return (isWater(name) || isWaterlogged(state)) && (isWater(neighborName) || isWaterlogged(neighbor))
+                || isLava(name) && isLava(neighborName);
     }
 
     boolean isTranslucent(Litematic.BlockState state) {
-        String path = Identifier.parse(state.name()).path;
-        return path.contains("glass") || path.equals("water") || path.equals("bubble_column")
-            || path.equals("ice") || path.equals("frosted_ice") || path.equals("slime_block")
-            || path.equals("honey_block") || path.endsWith("_portal") || path.equals("beacon");
+        if (state == null) return false;
+        return translucentCache.computeIfAbsent(state, s -> {
+            String path = Identifier.parse(s.name()).path;
+            return isStainedOrTintedGlass(path) || path.equals("water") || path.equals("bubble_column")
+                    || path.equals("ice") || path.equals("frosted_ice") || path.equals("slime_block")
+                    || path.equals("honey_block") || path.endsWith("_portal");
+        });
+    }
+
+    boolean isTranslucentQuad(Litematic.BlockState state, Quad quad) {
+        return isTranslucent(state) || resources.textureData(quad.texture()).hasPartialAlpha;
+    }
+
+    static boolean isWaterlogged(Litematic.BlockState state) {
+        return state != null && "true".equals(state.properties().get("waterlogged"));
+    }
+
+    BakedModel waterloggedFluidModel() {
+        BakedModel cached = cachedWaterloggedModel;
+        if (cached != null) return cached;
+        cached = fluidModel(new Litematic.BlockState("minecraft:water", Map.of("level", "0")), true);
+        cachedWaterloggedModel = cached;
+        return cached;
+    }
+
+    private static boolean isStainedOrTintedGlass(String path) {
+        return path.endsWith("_stained_glass") || path.endsWith("_stained_glass_pane") || path.equals("tinted_glass");
     }
 
     private BakedModel bakeState(Litematic.BlockState state) {
@@ -138,6 +224,7 @@ final class ModelResolver {
         }
         if (path.equals("shulker_box") || path.endsWith("_shulker_box")) return shulkerModel(state, path);
         if (path.equals("decorated_pot")) return decoratedPotModel(state);
+        if (path.endsWith("_banner")) return bannerModel(state, null);
         if ((path.endsWith("_sign") || path.endsWith("_wall_sign")) && !hasModernSignModel(path)) return signModel(state, path);
         return null;
     }
@@ -224,6 +311,37 @@ final class ModelResolver {
         return resources.firstTexture("minecraft:entity/player/wide/steve", "minecraft:entity/player/slim/steve");
     }
 
+    void prefetchBlockEntitySkins(List<Litematic.BlockEntity> entities) {
+        if (entities == null || entities.isEmpty()) return;
+        Set<String> pending = new HashSet<>();
+        for (Litematic.BlockEntity be : entities) {
+            if (be == null || !be.id().contains("skull")) continue;
+            String url = skinUrl(be.data());
+            if (url != null && !remoteTextures.containsKey(url)) {
+                pending.add(url);
+            }
+        }
+        if (pending.isEmpty()) return;
+        if (pending.size() == 1) {
+            String only = pending.iterator().next();
+            remoteTextures.computeIfAbsent(only, this::downloadSkin);
+            return;
+        }
+        List<Thread> fetchers = new ArrayList<>(pending.size());
+        for (String url : pending) {
+            Thread t = Thread.startVirtualThread(() -> remoteTextures.computeIfAbsent(url, this::downloadSkin));
+            fetchers.add(t);
+        }
+        for (Thread t : fetchers) {
+            try {
+                t.join(3500L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+    }
+
     private Optional<BufferedImage> downloadSkin(String value) {
         try {
             URI uri = URI.create(value);
@@ -233,10 +351,8 @@ final class ModelResolver {
                 return Optional.empty();
             }
             if ("http".equalsIgnoreCase(uri.getScheme())) uri = URI.create(value.replaceFirst("(?i)^http://", "https://"));
-            HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5))
-                .followRedirects(HttpClient.Redirect.NORMAL).build();
-            HttpRequest request = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(10)).GET().build();
-            HttpResponse<byte[]> response = client.send(request, HttpResponse.BodyHandlers.ofByteArray());
+            HttpRequest request = HttpRequest.newBuilder(uri).timeout(Duration.ofMillis(2500)).GET().build();
+            HttpResponse<byte[]> response = SKIN_HTTP.send(request, HttpResponse.BodyHandlers.ofByteArray());
             if (response.statusCode() != 200 || response.body().length > 4 * 1024 * 1024) return Optional.empty();
             return Optional.ofNullable(javax.imageio.ImageIO.read(new ByteArrayInputStream(response.body())));
         } catch (Exception exception) {
@@ -302,6 +418,14 @@ final class ModelResolver {
             woodFaces, Set.of(), 0, yRotation));
         if (!wall) quads.addAll(cuboid(new double[]{7.5, 0, 7.5}, new double[]{8.5, 16, 8.5}, woodFaces, Set.of(), 0, yRotation));
         return new BakedModel(List.copyOf(quads));
+    }
+
+    private static String bannerDataKey(Litematic.BlockEntity blockEntity) {
+        if (blockEntity == null || blockEntity.data().isEmpty()) return "";
+        Object legacyBase = first(blockEntity.data(), "Base", "base");
+        List<?> patterns = nbtList(first(blockEntity.data(), "patterns", "Patterns"));
+        if (legacyBase == null && (patterns == null || patterns.isEmpty())) return "";
+        return String.valueOf(legacyBase) + ":" + String.valueOf(patterns);
     }
 
     private BufferedImage bannerTexture(String blockPath, Litematic.BlockEntity blockEntity) {
@@ -629,12 +753,13 @@ final class ModelResolver {
         double firstV = (v1 - minV) * 16 / (maxV - minV);
         double secondV = (v2 - minV) * 16 / (maxV - minV);
         double[] us = {firstU, secondU, secondU, firstU};
-        double[] vs = {firstV, firstV, secondV, secondV};
+        double[] vs = {secondV, secondV, firstV, firstV};
         Vertex[] vertices = new Vertex[4];
         for (int index = 0; index < vertices.length; index++) {
-            vertices[index] = new Vertex(transform.apply(points[index]), us[index], vs[index]);
+            int pointIndex = vertices.length - 1 - index;
+            vertices[index] = new Vertex(transform.apply(points[pointIndex]), us[index], vs[index]);
         }
-        target.add(new Quad(vertices, texture, null, -1));
+        target.add(new Quad(vertices, texture, null, -1, true, false));
     }
 
     private static BufferedImage crop(BufferedImage source, int scale, int x, int y, int width, int height, boolean flipX, boolean flipY) {
@@ -681,11 +806,32 @@ final class ModelResolver {
 
         JsonObject variants = object(root.get("variants"));
         if (variants != null) {
+            boolean matched = false;
             for (Map.Entry<String, JsonElement> entry : variants.entrySet()) {
                 if (variantMatches(entry.getKey(), state.properties())) {
                     addApply(result, entry.getValue());
+                    matched = true;
                     break;
                 }
+            }
+            if (!matched && state.properties().isEmpty() && !variants.isEmpty()) {
+                Map.Entry<String, JsonElement> best = null;
+                int bestScore = Integer.MIN_VALUE;
+                for (Map.Entry<String, JsonElement> entry : variants.entrySet()) {
+                    String k = entry.getKey();
+                    int score = 0;
+                    if (k.contains("half=bottom")) score += 4;
+                    if (k.contains("shape=straight")) score += 4;
+                    if (k.contains("facing=north")) score += 2;
+                    if (k.contains("lit=false")) score += 2;
+                    if (k.contains("powered=false")) score += 1;
+                    if (k.contains("open=false")) score += 1;
+                    if (best == null || score > bestScore) {
+                        best = entry;
+                        bestScore = score;
+                    }
+                }
+                if (best != null) addApply(result, best.getValue());
             }
         }
 
@@ -730,6 +876,9 @@ final class ModelResolver {
             if (faces == null) continue;
             JsonObject rotation = object(element.get("rotation"));
             boolean shade = !element.has("shade") || element.get("shade").getAsBoolean();
+            boolean volumetric = Math.abs(to[0] - from[0]) > 1e-4
+                    && Math.abs(to[1] - from[1]) > 1e-4
+                    && Math.abs(to[2] - from[2]) > 1e-4;
             for (Map.Entry<String, JsonElement> faceEntry : faces.entrySet()) {
                 Direction direction = Direction.parse(faceEntry.getKey());
                 JsonObject face = object(faceEntry.getValue());
@@ -750,7 +899,7 @@ final class ModelResolver {
                     vertices[index] = new Vertex(point, vertices[index].u(), vertices[index].v());
                 }
                 if (cullFace != null) cullFace = rotateDirection(cullFace, -reference.xRotation(), -reference.yRotation());
-                result.add(new Quad(vertices, texture, cullFace, tintIndex, shade));
+                result.add(new Quad(vertices, texture, cullFace, tintIndex, shade, volumetric));
             }
         }
         return result;
@@ -790,7 +939,7 @@ final class ModelResolver {
         List<Quad> result = new ArrayList<>(6);
         double[] from = {0, 0, 0}, to = {16, 16, 16}, uv = {0, 0, 16, 16};
         for (Direction direction : Direction.values()) {
-            result.add(new Quad(faceVertices(direction, from, to, uv, 0), texture, direction, -1));
+            result.add(new Quad(faceVertices(direction, from, to, uv, 0), texture, direction, -1, true, true));
         }
         return result;
     }
@@ -802,7 +951,9 @@ final class ModelResolver {
 
     private static boolean isSelfCullingTranslucent(String name) {
         String path = Identifier.parse(name).path;
-        return !path.contains("pane") && (path.equals("glass") || path.endsWith("_stained_glass") || path.equals("tinted_glass"));
+        return !path.contains("pane") && (path.equals("glass") || path.endsWith("_stained_glass")
+                || path.equals("tinted_glass") || path.equals("ice") || path.equals("frosted_ice")
+                || path.equals("slime_block") || path.equals("honey_block") || path.equals("nether_portal"));
     }
 
     private static boolean isWater(String name) {
@@ -851,12 +1002,12 @@ final class ModelResolver {
     private static String resolveTexture(Map<String, String> textures, String reference) {
         String value = reference;
         Set<String> visited = new HashSet<>();
-        while (value.startsWith("#")) {
-            String key = value.substring(1);
+        while (value != null && (value.startsWith("#") || (!value.contains("/") && !value.contains(":") && textures.containsKey(value)))) {
+            String key = value.startsWith("#") ? value.substring(1) : value;
             if (!visited.add(key)) return null;
             value = textures.get(key);
-            if (value == null) return null;
         }
+        if (value == null) return null;
         return value.contains(":") ? value : "minecraft:" + value;
     }
 

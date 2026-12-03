@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { gzipSync, inflateSync } from 'node:zlib'
-import { Config as RendererConfig, SIX_FACE_LABELS, buildSshProxyArguments, cacheNameSegment, canRenderInSession, effectiveRenderResolution, enforceCacheLimit, findLitematicFile, formatLitematicMetadata, formatRenderError, hashRenderConfiguration, isGroupAllowed, isJavaMemoryFailure, parseLitematic, parseLitematicMetadata, patchOneBotAdapterSource, renderSixFaceOverview, replyElements, resolveOfficialProxyUrl, resolveSendOptions, saveUploadedResourcePack, sendImages, standaloneJvmOptions, supportsStandaloneJavaVersion } from '../lib/index.js'
+import { Config as RendererConfig, OFFICIAL_QQ_COLLAGE_MAX_BYTES, SIX_FACE_LABELS, buildSshProxyArguments, cacheNameSegment, canRenderInSession, compressPngToLimit, composeQqOverview, createGpuRenderRequest, effectiveRenderResolution, enforceCacheLimit, findLitematicFile, formatLitematicMetadata, formatRenderError, hashRenderConfiguration, isGroupAllowed, isJavaMemoryFailure, parseLitematic, parseLitematicMetadata, patchOneBotAdapterSource, renderSixFaceOverview, replyElements, resolveOfficialProxyUrl, resolveSendOptions, saveUploadedResourcePack, sendImages, standaloneJvmOptions, supportsStandaloneJavaVersion } from '../lib/index.js'
+import { PNG } from 'pngjs'
 import { decodeGpuBinary, encodeGpuBinary, gpuAgentAuthSignature, selectGpuAgent } from '../lib/gpu-agent-protocol.js'
 
 const short = (value) => { const data = Buffer.alloc(2); data.writeUInt16BE(value); return data }
@@ -231,6 +232,8 @@ test('shows every effective config field and omits obsolete fields', () => {
   assert.equal(fields.cellSize, undefined)
   assert.equal(fields.diagnosticsExport, undefined)
   assert.equal(fields.projectionSearchResultLimit.meta.default, 15)
+  assert.equal(fields.compressOversizedCollage.meta.default, true)
+  assert.equal(OFFICIAL_QQ_COLLAGE_MAX_BYTES, Math.floor(9.8 * 1024 * 1024))
   for (const index of [3, 4, 5]) {
     assert.equal(RendererConfig.list[index].meta.collapse, true, `${RendererConfig.list[index].meta.description} should be collapsed`)
   }
@@ -331,11 +334,13 @@ test('resolves the last matching per-group send override', () => {
       { groupId: '456', sendMode: 'combined', replyAndMention: 'disabled' },
     ],
   }
-  assert.deepEqual(resolveSendOptions(config, '123'), { qqBotType: 'selfHosted', sendMode: 'combined', replyAndMention: true, imageSendLayout: 'horizontal', showViewTitles: false, sixFaceOverview: false })
-  assert.deepEqual(resolveSendOptions(config, '456'), { qqBotType: 'selfHosted', sendMode: 'combined', replyAndMention: false, imageSendLayout: 'horizontal', showViewTitles: false, sixFaceOverview: false })
-  assert.deepEqual(resolveSendOptions(config, '789'), { qqBotType: 'selfHosted', sendMode: 'forward', replyAndMention: false, imageSendLayout: 'horizontal', showViewTitles: false, sixFaceOverview: true })
+  assert.deepEqual(resolveSendOptions(config, '123'), { qqBotType: 'selfHosted', sendMode: 'combined', replyAndMention: true, imageSendLayout: 'horizontal', compressOversizedCollage: false, showViewTitles: false, sixFaceOverview: false })
+  assert.deepEqual(resolveSendOptions(config, '456'), { qqBotType: 'selfHosted', sendMode: 'combined', replyAndMention: false, imageSendLayout: 'horizontal', compressOversizedCollage: false, showViewTitles: false, sixFaceOverview: false })
+  assert.deepEqual(resolveSendOptions(config, '789'), { qqBotType: 'selfHosted', sendMode: 'forward', replyAndMention: false, imageSendLayout: 'horizontal', compressOversizedCollage: false, showViewTitles: false, sixFaceOverview: true })
   assert.equal(resolveSendOptions({ ...config, sixFaceOverview: false }, '789').sixFaceOverview, false)
   assert.equal(resolveSendOptions({ ...config, qqBotType: 'official', sendAsForward: false }, '789').sixFaceOverview, true)
+  assert.equal(resolveSendOptions({ ...config, qqBotType: 'official' }, '789').compressOversizedCollage, true)
+  assert.equal(resolveSendOptions({ ...config, qqBotType: 'official', compressOversizedCollage: false }, '789').compressOversizedCollage, false)
 })
 
 test('sends two images and metadata as one combined message with optional reply and mention', async () => {
@@ -571,4 +576,67 @@ test('restores koishi-plugin-adapter-onebot group upload file sessions', () => {
   const second = patchOneBotAdapterSource(result.source)
   assert.equal(second.changed, false)
   assert.equal(second.alreadyCompatible, true)
+})
+
+
+test('compresses oversized official QQ collage PNG below byte limit instead of splitting', async () => {
+  const reqOfficial = createGpuRenderRequest('test.litematic', {
+    outputSize: 1024, background: '#000000', transparentBackground: false,
+    isometricRotation: 135, isometricSlant: 36, isometricFill: 0.78,
+    imageSendLayout: 'horizontal', qqBotType: 'official',
+  })
+  assert.equal(reqOfficial.compressOversizedCollage, true)
+  const reqSelfHosted = createGpuRenderRequest('test.litematic', {
+    outputSize: 1024, background: '#000000', transparentBackground: false,
+    isometricRotation: 135, isometricSlant: 36, isometricFill: 0.78,
+    imageSendLayout: 'horizontal', qqBotType: 'selfHosted', compressOversizedCollage: true,
+  })
+  assert.equal(reqSelfHosted.compressOversizedCollage, false)
+
+  const directory = await mkdtemp(join(tmpdir(), 'litematic-qq-compress-'))
+  try {
+    const noisy = new PNG({ width: 280, height: 280 })
+    let seed = 1337
+    for (let i = 0; i < noisy.data.length; i += 4) {
+      seed = (seed * 1664525 + 1013904223) >>> 0
+      noisy.data[i] = (seed >>> 16) & 0xFF
+      seed = (seed * 1664525 + 1013904223) >>> 0
+      noisy.data[i + 1] = (seed >>> 16) & 0xFF
+      seed = (seed * 1664525 + 1013904223) >>> 0
+      noisy.data[i + 2] = (seed >>> 16) & 0xFF
+      noisy.data[i + 3] = 255
+    }
+    const rawPng = PNG.sync.write(noisy)
+    const compressed = compressPngToLimit(noisy, 90_000, rawPng)
+    assert.ok(compressed.length < 90_000, `compressed PNG (${compressed.length}) must be under 90000 bytes`)
+    const decoded = PNG.sync.read(compressed)
+    assert.ok(decoded.width >= 64 && decoded.height >= 64)
+
+    const p1 = join(directory, 'a.png')
+    const p2 = join(directory, 'b.png')
+    await writeFile(p1, rawPng)
+    await writeFile(p2, rawPng)
+
+    const overviewPath = await composeQqOverview([{ title: 'A', path: p1 }, { title: 'B', path: p2 }], 'horizontal', 160_000)
+    const overviewBytes = await readFile(overviewPath)
+    assert.ok(overviewBytes.length < 160_000)
+    assert.ok(PNG.sync.read(overviewBytes).width >= 64)
+
+    const sent = []
+    const session = {
+      platform: 'qq', selfId: 'bot', userId: 'user', messageId: 'msg-1',
+      send: async content => { sent.push(content) },
+    }
+    await sendImages(session, [{ title: 'A', path: p1 }, { title: 'B', path: p2 }], '元数据', {
+      qqBotType: 'official', sendMode: 'combined', replyAndMention: false,
+      imageSendLayout: 'horizontal', compressOversizedCollage: true,
+      showViewTitles: false, sixFaceOverview: false,
+    }, '测试', undefined, 160_000)
+    assert.equal(sent.length, 1)
+    assert.deepEqual(sent[0].map(element => element.type), ['img', 'text'])
+    const sentOverview = await readFile(join(directory, 'qq-overview.png'))
+    assert.ok(sentOverview.length < 160_000)
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
 })

@@ -7,7 +7,7 @@ QQ 群里发一个 `.litematic` 投影文件，机器人自动渲染并发送正
 | 组件 | 说明 |
 |---|---|
 | koishi-plugin-litematic-renderer | Koishi 插件：识别文件、排队渲染、发送结果 |
-| Litematic Agent | 独立渲染与机器人工具：内置 Minecraft 26.3 渲染器，无独立显卡也可运行（仅 MP4 导出需要 GPU） |
+| Litematic Agent | 独立渲染与机器人工具：内置多线程平滑光照渲染引擎与原版材质库，**免 Minecraft 客户端、免独立显卡**（仅 MP4 导出需要 GPU/FFmpeg） |
 
 两个渲染引擎二选一：
 

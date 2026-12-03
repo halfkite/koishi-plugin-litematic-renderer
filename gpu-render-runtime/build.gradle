@@ -20,11 +20,25 @@ dependencies {
     // the client still supplies the matching native runtime at launch.
     compileOnly "org.lwjgl:lwjgl-glfw:3.3.3"
     compileOnly "org.lwjgl:lwjgl-tinyfd:3.3.3"
-    compileOnly "maven.modrinth:malilib:${project.malilib_version}"
-    runtimeOnly "maven.modrinth:malilib:${project.malilib_version}"
-    compileOnly "maven.modrinth:litematica:${project.litematica_version}"
-    runtimeOnly "maven.modrinth:litematica:${project.litematica_version}"
-    testImplementation "maven.modrinth:malilib:${project.malilib_version}"
+    def localModsDir = file("${System.getenv('LOCALAPPDATA') ?: ''}/LitematicGpuAgent/runtime/game/mods")
+    def localMalilib = new File(localModsDir, "malilib-fabric-${project.minecraft_version}-${project.malilib_version}.jar")
+    def localLitematica = new File(localModsDir, "litematica-fabric-${project.minecraft_version}-${project.litematica_version}.jar")
+    if (localMalilib.isFile()) {
+        compileOnly files(localMalilib)
+        runtimeOnly files(localMalilib)
+        testImplementation files(localMalilib)
+    } else {
+        compileOnly "maven.modrinth:malilib:${project.malilib_version}"
+        runtimeOnly "maven.modrinth:malilib:${project.malilib_version}"
+        testImplementation "maven.modrinth:malilib:${project.malilib_version}"
+    }
+    if (localLitematica.isFile()) {
+        compileOnly files(localLitematica)
+        runtimeOnly files(localLitematica)
+    } else {
+        compileOnly "maven.modrinth:litematica:${project.litematica_version}"
+        runtimeOnly "maven.modrinth:litematica:${project.litematica_version}"
+    }
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
     testImplementation platform('org.junit:junit-bom:5.13.4')
     testImplementation 'org.junit.jupiter:junit-jupiter'

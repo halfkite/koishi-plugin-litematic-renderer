@@ -230,4 +230,35 @@ class OfficialQqAdapterTest {
         assertEquals(java.util.List.of("render", "REFIDX_RENDER"),
                 OfficialQqAdapter.responseMessageAliases(response));
     }
+
+    @Test
+    void defaultsOversizedCollageCompressionOnForOfficialProfilesOnly() {
+        var official = new AgentConfig.BotProfile();
+        official.type = "official";
+        official.normalize();
+        assertTrue(official.shouldCompressOversizedCollage());
+
+        official.compressOversizedCollage = false;
+        official.normalize();
+        assertFalse(official.shouldCompressOversizedCollage());
+
+        var onebot = new AgentConfig.BotProfile();
+        onebot.type = "onebot";
+        onebot.normalize();
+        assertFalse(onebot.shouldCompressOversizedCollage());
+
+        onebot.compressOversizedCollage = true;
+        onebot.normalize();
+        assertTrue(onebot.shouldCompressOversizedCollage());
+
+        assertEquals(10_276_044, ImageCollageCompressor.OFFICIAL_QQ_TRIGGER_BYTES);
+        assertEquals(10_276_043, ImageCollageCompressor.OFFICIAL_QQ_TARGET_BYTES);
+    }
+
+    @Test
+    void prepareCollagePayloadLeavesPayloadWithinLimitUntouched() throws Exception {
+        byte[] small = new byte[] {1, 2, 3, 4};
+        assertSame(small, OfficialQqAdapter.prepareCollagePayload(small, true, ignored -> {}, "测试"));
+        assertSame(small, OfficialQqAdapter.prepareCollagePayload(small, false, ignored -> {}, "测试"));
+    }
 }

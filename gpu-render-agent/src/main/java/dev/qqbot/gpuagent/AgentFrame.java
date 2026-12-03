@@ -156,8 +156,9 @@ final class AgentFrame extends JFrame {
     private JComponent buildUi() {
         JPanel rootPanel = new JPanel(new BorderLayout());
         JPanel status = new JPanel(new FlowLayout(FlowLayout.LEFT, 18, 6));
-        runtimeInstallProgress.setStringPainted(true); runtimeInstallProgress.setString("客户端未下载"); runtimeInstallProgress.setPreferredSize(new Dimension(170, 20));
-        status.add(runtimeStatus); status.add(runtimeInstallProgress); status.add(cloudStatus); status.add(currentTaskLabel); status.add(memoryStatus); status.add(new JLabel("Minecraft 26.3 / Java 25"));
+        runtimeStatus.setText("引擎：内置平滑光照（免客户端）");
+        runtimeInstallProgress.setStringPainted(true); runtimeInstallProgress.setString("已内置原版材质"); runtimeInstallProgress.setPreferredSize(new Dimension(170, 20));
+        status.add(runtimeStatus); status.add(runtimeInstallProgress); status.add(cloudStatus); status.add(currentTaskLabel); status.add(memoryStatus); status.add(new JLabel("免客户端 / Java 25"));
         JPanel actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 6, 6));
         actions.add(new JLabel("工具版本 " + Main.VERSION));
         JButton openConfig = new JButton("打开配置文件");
@@ -784,6 +785,29 @@ final class AgentFrame extends JFrame {
         commands.setBorder(BorderFactory.createEmptyBorder(2, 4, 2, 4));
         c.gridx = 1; c.gridy = 12; c.weightx = 1; c.gridwidth = 1; form.add(commands, c);
 
+        JCheckBox blockHighlightEnabled = new JCheckBox("启用轮廓发光", config.blockHighlightEnabled);
+        JComboBox<String> blockHighlightModeBox = new JComboBox<>(new String[] {"整体轮廓发光", "指定方块穿墙"});
+        blockHighlightModeBox.setSelectedIndex("rules".equals(AgentConfig.normalizeBlockHighlightMode(config.blockHighlightMode)) ? 1 : 0);
+        JTextField blockHighlightDefaultColor = new JTextField(
+                AgentConfig.normalizeHexColor(config.blockHighlightDefaultColor, "#FFFFFF"), 7);
+        JTextField blockHighlightThickness = new JTextField(String.valueOf(config.blockHighlightThickness), 4);
+        JTextField blockHighlightSpread = new JTextField(String.valueOf(config.blockHighlightSpread), 4);
+        JTextField blockHighlightRulesField = new JTextField(formatBlockHighlightRules(config), 18);
+        blockHighlightRulesField.setToolTipText("仅指定方块模式使用，逗号分隔：observer, *_shulker_box, piston=#00FFFF");
+        JButton saveBlockHighlight = new JButton("保存方块高亮");
+        saveBlockHighlight.addActionListener(event -> saveBlockHighlightSettings(
+                blockHighlightEnabled, blockHighlightModeBox, blockHighlightDefaultColor,
+                blockHighlightThickness, blockHighlightSpread, blockHighlightRulesField));
+        JPanel highlightPanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 5, 0));
+        highlightPanel.add(blockHighlightEnabled);
+        highlightPanel.add(blockHighlightModeBox);
+        highlightPanel.add(new JLabel("默认颜色")); highlightPanel.add(blockHighlightDefaultColor);
+        highlightPanel.add(new JLabel("粗细")); highlightPanel.add(blockHighlightThickness);
+        highlightPanel.add(new JLabel("扩散")); highlightPanel.add(blockHighlightSpread);
+        highlightPanel.add(new JLabel("规则")); highlightPanel.add(blockHighlightRulesField);
+        highlightPanel.add(saveBlockHighlight);
+        addSetting(form, c, 17, "方块高亮", highlightPanel);
+
         JButton importClient = new JButton("保存并导入本地客户端");
         importClient.addActionListener(event -> {
             try {
@@ -815,7 +839,7 @@ final class AgentFrame extends JFrame {
         });
         JPanel buttons = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 0));
         buttons.add(importClient); buttons.add(saveRender); buttons.add(saveSearch); buttons.add(saveCommands); buttons.add(syncCommands);
-        c.gridx = 1; c.gridy = 16; c.fill = GridBagConstraints.NONE; form.add(buttons, c);
+        c.gridx = 1; c.gridy = 18; c.fill = GridBagConstraints.NONE; form.add(buttons, c);
         return new JScrollPane(form);
     }
 
@@ -1046,6 +1070,7 @@ final class AgentFrame extends JFrame {
         JComboBox<String> imageSendLayout = new JComboBox<>(new String[] {"横向拼接", "竖向拼接", "不拼接发送"});
         JCheckBox replyAndMention = new JCheckBox("引用原消息并 @ 发送者");
         JCheckBox showViewTitles = new JCheckBox("显示视角标题"); JCheckBox successNotice = new JCheckBox("发送渲染成功提示");
+        JCheckBox compressOversizedCollage = new JCheckBox("拼图 > 9.8MB 自动压缩");
         JCheckBox whitelistEnabled = new JCheckBox("启用群白名单"); JCheckBox blacklistEnabled = new JCheckBox("启用群黑名单");
         JTextArea whitelist = new JTextArea(3, 20); JTextArea blacklist = new JTextArea(3, 20);
 
@@ -1070,7 +1095,7 @@ final class AgentFrame extends JFrame {
         limits.add(labeledField("私聊文件上限 KB（0 跟随全局）", privateLimit));
         addSetting(form, c, 6, "文件大小", limits);
         JPanel send = new JPanel(new GridLayout(0, 2, 8, 2));
-        send.add(allowPrivate); send.add(commandRequireMention); send.add(replyAndMention); send.add(showViewTitles); send.add(successNotice);
+        send.add(allowPrivate); send.add(commandRequireMention); send.add(replyAndMention); send.add(showViewTitles); send.add(successNotice); send.add(compressOversizedCollage);
         send.add(new JLabel("发送模式")); send.add(sendMode); send.add(new JLabel("渲染图发送")); send.add(imageSendLayout); send.add(whitelistEnabled); send.add(blacklistEnabled);
         addSetting(form, c, 7, "发送与权限", send);
         JPanel lists = new JPanel(new GridLayout(1, 2, 8, 0));
@@ -1086,12 +1111,12 @@ final class AgentFrame extends JFrame {
             name.setEnabled(has); enabled.setEnabled(has); autoConnect.setEnabled(has); type.setEnabled(has); groupMode.setEnabled(has);
             appId.setEnabled(has); appSecret.setEnabled(has); sandbox.setEnabled(has); intents.setEnabled(has);
             transport.setEnabled(has); webSocketUrl.setEnabled(has); accessToken.setEnabled(has); listenHost.setEnabled(has); listenPort.setEnabled(has); path.setEnabled(has);
-        groupLimit.setEnabled(has); privateLimit.setEnabled(has); allowPrivate.setEnabled(has); commandRequireMention.setEnabled(has); sendMode.setEnabled(has); imageSendLayout.setEnabled(has); replyAndMention.setEnabled(has); showViewTitles.setEnabled(has); successNotice.setEnabled(has); whitelistEnabled.setEnabled(has); blacklistEnabled.setEnabled(has); whitelist.setEnabled(has); blacklist.setEnabled(has);
+        groupLimit.setEnabled(has); privateLimit.setEnabled(has); allowPrivate.setEnabled(has); commandRequireMention.setEnabled(has); sendMode.setEnabled(has); imageSendLayout.setEnabled(has); replyAndMention.setEnabled(has); showViewTitles.setEnabled(has); successNotice.setEnabled(has); compressOversizedCollage.setEnabled(has); whitelistEnabled.setEnabled(has); blacklistEnabled.setEnabled(has); whitelist.setEnabled(has); blacklist.setEnabled(has);
             if (!has) return;
             name.setText(profile.name); enabled.setSelected(profile.enabled); autoConnect.setSelected(profile.autoConnect); type.setSelectedIndex("onebot".equalsIgnoreCase(profile.type) ? 1 : 0);
             groupMode.setSelectedIndex("mentiononly".equalsIgnoreCase(profile.groupMessageMode) ? 1 : "any".equalsIgnoreCase(profile.groupMessageMode) ? 2 : 0); appId.setText(profile.appId); appSecret.setText(profile.appSecret); sandbox.setSelected(profile.sandbox); intents.setText(String.valueOf(profile.intents));
             transport.setSelectedIndex("reverse".equalsIgnoreCase(profile.transport) ? 1 : 0); webSocketUrl.setText(profile.webSocketUrl); accessToken.setText(profile.accessToken); listenHost.setText(profile.listenHost); listenPort.setText(String.valueOf(profile.listenPort)); path.setText(profile.path);
-            groupLimit.setText(String.valueOf(profile.maxFileSizeKb)); privateLimit.setText(String.valueOf(profile.privateMaxFileSizeKb)); allowPrivate.setSelected(profile.allowPrivateRender); commandRequireMention.setSelected(profile.commandRequireMention); sendMode.setSelectedIndex("forward".equalsIgnoreCase(profile.sendMode) ? 1 : 0); imageSendLayout.setSelectedIndex(sendLayoutIndex(profile.imageSendLayout)); replyAndMention.setSelected(profile.replyAndMention); showViewTitles.setSelected(profile.showViewTitles); successNotice.setSelected(profile.successNotice);
+            groupLimit.setText(String.valueOf(profile.maxFileSizeKb)); privateLimit.setText(String.valueOf(profile.privateMaxFileSizeKb)); allowPrivate.setSelected(profile.allowPrivateRender); commandRequireMention.setSelected(profile.commandRequireMention); sendMode.setSelectedIndex("forward".equalsIgnoreCase(profile.sendMode) ? 1 : 0); imageSendLayout.setSelectedIndex(sendLayoutIndex(profile.imageSendLayout)); replyAndMention.setSelected(profile.replyAndMention); showViewTitles.setSelected(profile.showViewTitles); successNotice.setSelected(profile.successNotice); compressOversizedCollage.setSelected(profile.shouldCompressOversizedCollage());
             whitelistEnabled.setSelected(profile.groupWhitelistEnabled); blacklistEnabled.setSelected(profile.groupBlacklistEnabled); whitelist.setText(String.join(System.lineSeparator(), profile.groupWhitelist)); blacklist.setText(String.join(System.lineSeparator(), profile.groupBlacklist));
             message.setText(" ");
         };
@@ -1108,11 +1133,18 @@ final class AgentFrame extends JFrame {
                 profile.appId = appId.getText().trim(); profile.appSecret = new String(appSecret.getPassword()); profile.sandbox = sandbox.isSelected(); profile.intents = Long.parseLong(intents.getText().trim());
                 profile.transport = transport.getSelectedIndex() == 1 ? "reverse" : "forward"; profile.webSocketUrl = webSocketUrl.getText().trim(); profile.accessToken = new String(accessToken.getPassword()); profile.listenHost = listenHost.getText().trim(); profile.listenPort = Integer.parseInt(listenPort.getText().trim()); profile.path = path.getText().trim();
                 profile.maxFileSizeKb = Long.parseLong(groupLimit.getText().trim()); profile.privateMaxFileSizeKb = Long.parseLong(privateLimit.getText().trim());
-                profile.allowPrivateRender = allowPrivate.isSelected(); profile.commandRequireMention = commandRequireMention.isSelected(); profile.sendMode = sendMode.getSelectedIndex() == 1 ? "forward" : "combined"; profile.imageSendLayout = sendLayoutValue(imageSendLayout.getSelectedIndex()); profile.replyAndMention = replyAndMention.isSelected(); profile.showViewTitles = showViewTitles.isSelected(); profile.successNotice = successNotice.isSelected(); profile.groupWhitelistEnabled = whitelistEnabled.isSelected(); profile.groupBlacklistEnabled = blacklistEnabled.isSelected(); profile.groupWhitelist = textLines(whitelist.getText()); profile.groupBlacklist = textLines(blacklist.getText()); profile.normalize();
+                profile.allowPrivateRender = allowPrivate.isSelected(); profile.commandRequireMention = commandRequireMention.isSelected(); profile.sendMode = sendMode.getSelectedIndex() == 1 ? "forward" : "combined"; profile.imageSendLayout = sendLayoutValue(imageSendLayout.getSelectedIndex()); profile.replyAndMention = replyAndMention.isSelected(); profile.showViewTitles = showViewTitles.isSelected(); profile.successNotice = successNotice.isSelected(); profile.compressOversizedCollage = compressOversizedCollage.isSelected(); profile.groupWhitelistEnabled = whitelistEnabled.isSelected(); profile.groupBlacklistEnabled = blacklistEnabled.isSelected(); profile.groupWhitelist = textLines(whitelist.getText()); profile.groupBlacklist = textLines(blacklist.getText()); profile.normalize();
                 config.botProfiles = java.util.Collections.list(model.elements()); config.save(configPath); bots.reload(); list.repaint(); message.setText("已保存并重连");
             } catch (Exception error) { message.setText("保存失败：" + error.getMessage()); }
         });
-        type.addActionListener(event -> { boolean officialSelected = type.getSelectedIndex() == 0; official.setVisible(officialSelected); onebot.setVisible(!officialSelected); form.revalidate(); form.repaint(); });
+        type.addActionListener(event -> {
+            boolean officialSelected = type.getSelectedIndex() == 0;
+            official.setVisible(officialSelected);
+            onebot.setVisible(!officialSelected);
+            compressOversizedCollage.setSelected(officialSelected);
+            form.revalidate();
+            form.repaint();
+        });
         boolean initialOfficial = type.getSelectedIndex() == 0;
         official.setVisible(initialOfficial);
         onebot.setVisible(!initialOfficial);
@@ -1437,6 +1469,58 @@ final class AgentFrame extends JFrame {
         config.userRenderLimitEnabled = staged.userRenderLimitEnabled;
         config.userRenderWindowSeconds = staged.userRenderWindowSeconds;
         config.userRenderMaxFiles = staged.userRenderMaxFiles;
+    }
+
+    private static String formatBlockHighlightRules(AgentConfig config) {
+        if (config.blockHighlightRules == null || config.blockHighlightRules.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder();
+        for (AgentConfig.BlockHighlightRule rule : config.blockHighlightRules) {
+            if (rule == null || rule.blockId == null || rule.blockId.isBlank()) continue;
+            if (!sb.isEmpty()) sb.append(", ");
+            sb.append(rule.blockId);
+            if (rule.color != null && !rule.color.isBlank()) {
+                sb.append('=').append(rule.color);
+            }
+        }
+        return sb.toString();
+    }
+
+    private void saveBlockHighlightSettings(JCheckBox enabled, JComboBox<String> modeBox,
+                                            JTextField defaultColorField, JTextField thicknessField,
+                                            JTextField spreadField, JTextField rulesField) {
+        try {
+            config.blockHighlightEnabled = enabled.isSelected();
+            config.blockHighlightMode = modeBox.getSelectedIndex() == 1 ? "rules" : "all";
+            config.blockHighlightDefaultColor = AgentConfig.normalizeHexColor(defaultColorField.getText(), "#FFFFFF");
+            config.blockHighlightThickness = AgentConfig.clampHighlightThickness(Double.parseDouble(thicknessField.getText().trim()));
+            config.blockHighlightSpread = AgentConfig.clampHighlightSpread(Double.parseDouble(spreadField.getText().trim()));
+            List<AgentConfig.BlockHighlightRule> rules = new ArrayList<>();
+            for (String token : rulesField.getText().split(",")) {
+                String trimmed = token.trim();
+                if (trimmed.isEmpty()) continue;
+                int eq = trimmed.indexOf('=');
+                if (eq > 0) {
+                    rules.add(new AgentConfig.BlockHighlightRule(trimmed.substring(0, eq), trimmed.substring(eq + 1), true));
+                } else {
+                    rules.add(new AgentConfig.BlockHighlightRule(trimmed, "", true));
+                }
+            }
+            config.blockHighlightRules = rules;
+            config.save(configPath);
+            defaultColorField.setText(config.blockHighlightDefaultColor);
+            thicknessField.setText(String.valueOf(config.blockHighlightThickness));
+            spreadField.setText(String.valueOf(config.blockHighlightSpread));
+            rulesField.setText(formatBlockHighlightRules(config));
+            log("方块高亮设置已保存：enabled=" + config.blockHighlightEnabled
+                    + ", mode=" + config.blockHighlightMode
+                    + ", default=" + config.blockHighlightDefaultColor
+                    + ", thickness=" + config.blockHighlightThickness
+                    + ", spread=" + config.blockHighlightSpread
+                    + ", rules=" + config.activeBlockHighlights().size());
+            JOptionPane.showMessageDialog(this, "方块高亮设置已保存，新渲染任务立即生效。", "配置已应用", JOptionPane.INFORMATION_MESSAGE);
+        } catch (Exception error) {
+            showError(error);
+        }
     }
 
     private void saveProjectionSearchSettings(JTextField resultLimit) {
@@ -1824,7 +1908,7 @@ final class AgentFrame extends JFrame {
     }
     @SuppressWarnings("unchecked") private void installProjectionDropTarget(Component target){new DropTarget(target,DnDConstants.ACTION_COPY,null){@Override public synchronized void drop(DropTargetDropEvent event){try{event.acceptDrop(DnDConstants.ACTION_COPY);List<java.io.File> files=(List<java.io.File>)event.getTransferable().getTransferData(DataFlavor.javaFileListFlavor);importProjectionFiles(files.stream().map(java.io.File::toPath).toList());event.dropComplete(true);}catch(Exception e){event.dropComplete(false);}}};}
     private void installTray(){if(!SystemTray.isSupported())return;try{BufferedImage image=new BufferedImage(16,16,BufferedImage.TYPE_INT_ARGB);Graphics2D g=image.createGraphics();g.setColor(new Color(55,145,90));g.fillRect(2,2,12,12);g.dispose();PopupMenu menu=new PopupMenu();MenuItem show=new MenuItem("打开");show.addActionListener(e->SwingUtilities.invokeLater(()->{setVisible(true);setState(NORMAL);}));MenuItem exit=new MenuItem("退出");exit.addActionListener(e->shutdown());menu.add(show);menu.add(exit);trayIcon=new TrayIcon(image,"Litematic GPU Agent",menu);trayIcon.setImageAutoSize(true);trayIcon.addActionListener(e->setVisible(true));SystemTray.getSystemTray().add(trayIcon);}catch(Exception e){log("托盘初始化失败："+e.getMessage());}}
-    private void refreshStatus(){runtimeStatus.setText("运行时："+(renderer.runtime().isAlive()?(renderer.isBusy()?"渲染中":"已启动"):"未启动")+(config.maxConcurrentRenders>1?"（并行 "+config.maxConcurrentRenders+"）":"")+(renderer.isDraining()?"【等待回收】":""));cloudStatus.setText("队列："+renderer.queueLength()+"（"+String.format(java.util.Locale.ROOT,"%.0f",renderer.retainedRequestBytes()/1024.0/1024.0)+"MB）");long agentBytes=watchdog.lastReportedAgentBytes();long runtimeBytes=watchdog.lastReportedRuntimeBytes();String agentText=agentBytes>=0?String.format(java.util.Locale.ROOT,"%.1f",agentBytes/1024.0/1024/1024)+"GB":"-";String runtimeText=runtimeBytes>=0?String.format(java.util.Locale.ROOT,"%.1f",runtimeBytes/1024.0/1024/1024)+"GB":"-";memoryStatus.setText("内存：Agent "+agentText+"；Minecraft "+runtimeText+(config.memoryRestartThresholdBytes>0?" / "+String.format(java.util.Locale.ROOT,"%.1f",config.memoryRestartThresholdBytes/1024.0/1024/1024)+"GB":"")+(config.runtimeRecycleAfterTasks>0?"；每客户端 "+config.runtimeRecycleAfterTasks+" 个任务轮换":""));var attachmentDownload=bots.downloadProgress();if(attachmentDownload.active()||!attachmentDownload.error().isBlank())updateAttachmentDownloadProgress(attachmentDownload);else updateRuntimeInstallProgress(renderer.runtime().installProgress());String current=renderer.currentFile();if(current==null){currentTaskLabel.setText(videoExportRunning.get()?"当前渲染："+(videoStatus.isBlank()?"MP4 导出处理中":videoStatus):"当前渲染：无");}else{var status=renderer.runtime().currentStatus();String stage=status!=null&&status.stage()!=null?status.stage():"";int percent=status!=null?(int)Math.round(status.progress()*100):0;currentTaskLabel.setText("当前渲染["+(renderer.currentSource() == null ? "本地" : renderer.currentSource())+"]："+current+(stage.isEmpty()?"":"（"+stage+(percent>0?" "+percent+"%":"")+"）"));}}
+    private void refreshStatus(){runtimeStatus.setText("引擎："+(renderer.isBusy()?"渲染中":"就绪（免客户端）")+(config.maxConcurrentRenders>1?"（并行 "+config.maxConcurrentRenders+"）":"")+(renderer.isDraining()?"【整理缓存】":""));cloudStatus.setText("队列："+renderer.queueLength()+"（"+String.format(java.util.Locale.ROOT,"%.0f",renderer.retainedRequestBytes()/1024.0/1024.0)+"MB）");long agentBytes=watchdog.lastReportedAgentBytes();String agentText=agentBytes>=0?String.format(java.util.Locale.ROOT,"%.1f",agentBytes/1024.0/1024/1024)+"GB":"-";memoryStatus.setText("内存：Agent "+agentText+(config.memoryRestartThresholdBytes>0?" / "+String.format(java.util.Locale.ROOT,"%.1f",config.memoryRestartThresholdBytes/1024.0/1024/1024)+"GB":""));var attachmentDownload=bots.downloadProgress();if(attachmentDownload.active()||!attachmentDownload.error().isBlank())updateAttachmentDownloadProgress(attachmentDownload);else {runtimeInstallProgress.setIndeterminate(false);runtimeInstallProgress.setValue(100);runtimeInstallProgress.setString("内置材质就绪");}String current=renderer.currentFile();if(current==null){currentTaskLabel.setText(videoExportRunning.get()?"当前渲染："+(videoStatus.isBlank()?"MP4 导出处理中":videoStatus):"当前渲染：无");}else{String stage=renderer.currentStage();currentTaskLabel.setText("当前渲染["+(renderer.currentSource() == null ? "本地" : renderer.currentSource())+"]："+current+(stage.isEmpty()?"":"（"+stage+"）"));}}
 
     private void updateAttachmentDownloadProgress(BotManager.DownloadProgress value){
         if(value==null)return;
@@ -1889,7 +1973,7 @@ final class AgentFrame extends JFrame {
         }
         Object[] options = closeOptions();
         int selected = JOptionPane.showOptionDialog(this,
-                "关闭窗口时要最小化到托盘，还是退出程序？\n直接退出会同时关闭内置 Minecraft 渲染客户端。",
+                "关闭窗口时要最小化到托盘，还是退出程序？",
                 "关闭 Litematic GPU Agent", JOptionPane.DEFAULT_OPTION, JOptionPane.QUESTION_MESSAGE,
                 null, options, options[0]);
         if (selected == 0) {
@@ -1906,7 +1990,7 @@ final class AgentFrame extends JFrame {
 
     private void confirmExit() {
         int selected = JOptionPane.showConfirmDialog(this,
-                "确定退出程序吗？内置 Minecraft 渲染客户端也会一并关闭。",
+                "确定退出程序吗？",
                 "退出 Litematic GPU Agent", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);
         if (selected == JOptionPane.YES_OPTION) shutdown();
     }

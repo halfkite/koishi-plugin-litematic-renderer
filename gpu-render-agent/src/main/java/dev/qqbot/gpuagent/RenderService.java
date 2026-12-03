@@ -1,9 +1,12 @@
 package dev.qqbot.gpuagent;
 
+import dev.qqbot.standalone.MapArtRenderer;
 import dev.qqbot.standalone.PreviewEngine;
+import dev.qqbot.standalone.RenderOptions;
 import com.google.gson.JsonObject;
 
 import javax.imageio.ImageIO;
+import java.awt.Color;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -13,6 +16,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.Executors;
@@ -22,6 +26,8 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 
 final class RenderService implements AutoCloseable {
+    private static final String ENGINE_NAME = "standalone-smooth-v1";
+    private final Path applicationRoot;
     private final Path root;
     private final RuntimeManager runtime;
     private final AgentConfig config;
@@ -92,6 +98,7 @@ final class RenderService implements AutoCloseable {
     }
 
     RenderService(Path applicationRoot, AgentConfig config) {
+        this.applicationRoot = applicationRoot;
         this.root = applicationRoot.resolve("tasks");
         this.config = config;
         this.cacheStore = new CacheStore(applicationRoot, config, message -> log.accept(message));
@@ -99,7 +106,7 @@ final class RenderService implements AutoCloseable {
         cleanupAbandonedTaskDirectories();
         int workerCount = Math.max(1, Math.min(4, config.maxConcurrentRenders));
         for (int index = 0; index < workerCount; index++) {
-            Thread worker = new Thread(this::runLoop, "gpu-render-queue-" + (index + 1));
+            Thread worker = new Thread(this::runLoop, "smooth-render-queue-" + (index + 1));
             worker.setDaemon(true);
             workers.add(worker);
             worker.start();
@@ -209,7 +216,6 @@ final class RenderService implements AutoCloseable {
         }
         for (Thread worker : workers) if (worker.isAlive()) worker.interrupt();
         log.accept("已请求终止当前渲染任务");
-        scheduleIdleStop();
     }
 
     private void runLoop() {
@@ -223,7 +229,7 @@ final class RenderService implements AutoCloseable {
             }
             if (task == null) return;
             long epochAtStart = cancelEpoch;
-            int slot = Math.min(workers.indexOf(Thread.currentThread()), runtime.slotCount() - 1);
+            int slot = Math.min(workers.indexOf(Thread.currentThread()), Math.max(0, runtime.slotCount() - 1));
             RunningTask running = new RunningTask(task.request.filename(), task.source, task.meta, slot);
             runningTasks.put(task, running);
             long start = System.nanoTime();
@@ -232,7 +238,7 @@ final class RenderService implements AutoCloseable {
             RenderTaskTimeout guard = null;
             try {
                 guard = new RenderTaskTimeout(timeoutTimer, task.timeout);
-                RenderModels.Result result = render(task, running, slot, epochAtStart, guard);
+                RenderModels.Result result = render(task, running, epochAtStart, guard);
                 guard.close();
                 if (guard.expired()) {
                     result.close();
@@ -240,24 +246,23 @@ final class RenderService implements AutoCloseable {
                 }
                 if (!task.future.complete(result)) result.close();
                 success = true;
-            }
-            catch (Throwable throwable) {
+            } catch (Throwable throwable) {
                 timedOut = guard != null && guard.expired() || throwable instanceof RenderFailure failure && "TIMEOUT".equals(failure.code);
                 if (guard != null) guard.close();
-                // Recovery must not inherit the timeout interruption: it waits for the child to exit.
                 if (timedOut || cancelEpoch != epochAtStart) {
                     Thread.interrupted();
-                    try { runtime.recoverUnresponsive(slot, task.request.filename() + "：" + (timedOut ? "渲染超时取消" : "手动取消")); }
-                    catch (Throwable recoveryError) { log.accept("回收客户端失败：" + recoveryError.getMessage()); }
                 }
-                if (cancelEpoch != epochAtStart) task.future.completeExceptionally(new RenderFailure("CANCELLED", "任务已手动终止"));
-                else if (timedOut) {
+                if (cancelEpoch != epochAtStart) {
+                    task.future.completeExceptionally(new RenderFailure("CANCELLED", "任务已手动终止"));
+                } else if (timedOut) {
                     log.accept(task.request.filename() + "：" + guard.failure().getMessage());
                     task.future.completeExceptionally(guard.failure());
+                } else if (throwable instanceof CancellationException) {
+                    task.future.completeExceptionally(new RenderFailure("CANCELLED", "渲染任务已取消"));
+                } else {
+                    task.future.completeExceptionally(throwable);
                 }
-                else task.future.completeExceptionally(throwable);
-            }
-            finally {
+            } finally {
                 try {
                     if (guard != null) guard.close();
                     runningTasks.remove(task);
@@ -275,30 +280,30 @@ final class RenderService implements AutoCloseable {
                 } catch (RuntimeException cleanupError) {
                     log.accept("清理渲染任务状态失败：" + cleanupError.getMessage());
                 } finally {
-                    try { tasks.completeTask(); }
-                    finally { scheduleIdleStop(); }
+                    try {
+                        tasks.completeTask();
+                    } finally {
+                        scheduleIdleStop();
+                    }
                 }
             }
         }
     }
 
-    /** 队列空且超过空闲时限后自动关闭 Minecraft 渲染端，避免每次渲染都冷启动。 */
+    /** 队列空且超过空闲时限后优雅关闭 Minecraft 渲染端，释放内存并保存 AOT 加速缓存。 */
     private void scheduleIdleStop() {
         int idleMillis = config.renderIdleStopMillis;
-        if (closed.get()) return;
-        if (idleMillis <= 0 || !runningTasks.isEmpty() || queueLength() > 0) return;
+        if (closed.get() || idleMillis <= 0 || !runningTasks.isEmpty() || queueLength() > 0) return;
         long generation = idleGeneration.get();
         try {
             idleTimer.schedule(() -> {
                 if (idleGeneration.get() != generation || !runningTasks.isEmpty() || queueLength() > 0) return;
                 if (runtime.isAlive()) {
-                    log.accept("渲染运行时已空闲 " + (idleMillis / 1000) + " 秒且无新任务，自动关闭 Minecraft");
+                    log.accept("渲染运行时已空闲 " + (idleMillis / 1000) + " 秒且无新任务，自动关闭 Minecraft 释放内存");
                     runtime.stop();
                 }
             }, idleMillis, TimeUnit.MILLISECONDS);
-        } catch (java.util.concurrent.RejectedExecutionException ignored) {
-            // close() 与任务收尾并发时，定时器已停止；无需把正常退出记录成渲染异常。
-        }
+        } catch (java.util.concurrent.RejectedExecutionException ignored) { }
     }
 
     boolean isBusy() { return !runningTasks.isEmpty(); }
@@ -307,16 +312,15 @@ final class RenderService implements AutoCloseable {
     long retainedRequestBytes() { return retainedRequestBytes.get(); }
     RuntimeManager runtime() { return runtime; }
 
-    /**
-     * 内存看门狗用：所有已领取任务完成后，只重启 Minecraft 渲染端，保留等待中的任务和机器人连接。
-     * RuntimeManager.stop() 返回前会同步回收 Java/Fabric/GLFW 进程，之后队列线程继续领取任务并按需启动新客户端。
-     */
+    /** 内存保护排空完成后回收 Minecraft 客户端、清理内置渲染缓存并恢复任务队列。 */
     void restartRuntimeAfterDrain() {
         if (!tasks.isDraining() || tasks.inFlightCount() != 0) return;
         try {
-            log.accept("内存保护：当前任务已完成，正在停止并回收 Minecraft GPU 运行时");
+            log.accept("内存保护：当前任务已完成，正在回收渲染进程树与资源缓存");
             runtime.stop();
-            log.accept("内存保护：Minecraft GPU 运行时已完全退出，继续处理剩余队列");
+            PreviewEngine.invalidateCache();
+            System.gc();
+            log.accept("内存保护：进程与缓存已释放，继续处理剩余队列");
         } finally {
             tasks.resume();
         }
@@ -354,7 +358,7 @@ final class RenderService implements AutoCloseable {
         if (cacheStore.invalidateImages(fileHash)) log.accept("已删除配置失效的投影图片缓存 " + fileHash + "，将重新渲染");
     }
 
-    private RenderModels.Result render(QueuedTask queued, RunningTask running, int slot, long epochAtStart,
+    private RenderModels.Result render(QueuedTask queued, RunningTask running, long epochAtStart,
                                       RenderTaskTimeout guard) throws Exception {
         RenderModels.Request request = queued.request;
         byte[] schematic = queued.schematic;
@@ -372,123 +376,102 @@ final class RenderService implements AutoCloseable {
         try {
             locked = cacheLock.lock.tryLock(guard.remaining().toNanos(), TimeUnit.NANOSECONDS);
             if (!locked) throw guard.failure();
-            {
-                CacheStore.CacheHit cached = queued.auxiliary || queued.transientOutput ? null
-                        : cacheStore.lookup(request, schematic, Main.VERSION, packFingerprint);
-                if (cached != null) {
-                    running.outputDir = cached.directory().toAbsolutePath().normalize();
-                    log.accept("命中统一投影缓存 " + fileHash + "，无需启动 Minecraft");
-                    return new RenderModels.Result(request.id(), cached.images(), 0, true, cached.gpu());
-                }
 
-                if (queued.auxiliary) {
-                    cacheStore.importProjection(schematic, request.filename());
-                    List<RenderModels.Image> extra = auxiliaryHit(request, fileHash, packFingerprint);
-                    if (!extra.isEmpty()) return new RenderModels.Result(request.id(), extra, 0, true, "cache");
-                } else if (!queued.transientOutput) {
-                    cacheStore.invalidateImages(fileHash);
-                }
-
-                runtime.ensureRunning(slot, guard.remaining());
-                guard.check();
-                String id = UUID.randomUUID().toString();
-                Path task = root.resolve(id);
-                taskDirectory = task;
-                Path folder = queued.transientOutput ? task.resolve("projection") : cacheStore.directory().resolve(fileHash);
-                Path input = folder.resolve(CacheStore.safeProjectionFilename(request.filename()));
-                if (!queued.transientOutput && Files.isRegularFile(folder.resolve("about.json5"))) {
-                    // 同一哈希的首次文件名必须保持稳定，CacheStore.save 会再次确认该名称。
-                    try {
-                        JsonObject about = Protocol.GSON.fromJson(Files.readString(folder.resolve("about.json5")), JsonObject.class);
-                        String stored = about == null || !about.has("存储投影文件名") ? "" : about.get("存储投影文件名").getAsString();
-                        if (!stored.isBlank()) input = folder.resolve(stored);
-                    } catch (RuntimeException ignored) { }
-                }
-                Files.createDirectories(folder);
-                if (!Files.exists(input)) Files.write(input, schematic);
-                Path output = task.resolve("output");
-                // 任务输出只是运行时中转目录，最终文件统一落到配置的缓存目录。
-                running.outputDir = queued.transientOutput ? output.toAbsolutePath().normalize() : folder.toAbsolutePath().normalize();
-                Files.createDirectories(output);
-
-                Path bridge = runtime.slotBridgeDirectory(slot);
-                Path jobs = bridge.resolve("jobs");
-                Path resultPath = bridge.resolve("results").resolve(id + ".result.json");
-                Files.createDirectories(jobs);
-                Files.createDirectories(resultPath.getParent());
-                Files.deleteIfExists(resultPath);
-                JsonObject job = new JsonObject();
-                job.addProperty("id", id);
-                job.addProperty("input", input.toAbsolutePath().toString());
-                job.addProperty("outputDirectory", output.toAbsolutePath().toString());
-                job.add("views", Protocol.GSON.toJsonTree(request.views()));
-                Path temporary = jobs.resolve(id + ".job.json.tmp");
-                Path target = jobs.resolve(id + ".job.json");
-                Files.writeString(temporary, Protocol.GSON.toJson(job));
-                Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING);
-                log.accept("已提交 GPU 渲染任务 " + request.filename() + "，视角数 " + request.views().size() + "（客户端 " + (slot + 1) + "）");
-
-                long startedNanos = System.nanoTime();
-                long stallMillis = Math.max(1_000L, Long.getLong("gpu.render.stallTimeoutMillis", 120_000L));
-                RuntimeProgressWatch progressWatch = new RuntimeProgressWatch(
-                        TimeUnit.MILLISECONDS.toNanos(stallMillis), startedNanos);
-                while (!guard.expired()) {
-                    if (cancelEpoch != epochAtStart) {
-                        Files.deleteIfExists(target);
-                        throw new RenderFailure("CANCELLED", "任务已手动终止");
-                    }
-                    RenderModels.RuntimeStatus statusSnapshot = runtime.currentStatus(slot);
-                    running.stage = statusSnapshot != null && statusSnapshot.stage() != null ? statusSnapshot.stage() : "";
-                    if (Files.exists(resultPath)) {
-                        RenderModels.RuntimeResult result = Protocol.GSON.fromJson(Files.readString(resultPath), RenderModels.RuntimeResult.class);
-                        Files.deleteIfExists(resultPath);
-                        if (result == null || !result.success()) {
-                            throw new RenderFailure(result == null ? "INVALID_RUNTIME_RESULT" : result.errorCode(),
-                                    result == null ? "GPU 运行时返回无效结果" : result.error());
-                        }
-                        List<RenderModels.Image> images = new ArrayList<>();
-                        for (RenderModels.RuntimeImage image : result.images()) {
-                            Path path = Path.of(image.path()).toAbsolutePath().normalize();
-                            if (!path.startsWith(output.toAbsolutePath().normalize()) || !isPng(path)) {
-                                throw new RenderFailure("INVALID_IMAGE", "GPU 运行时返回了无效图片路径或内容");
-                            }
-                            images.add(new RenderModels.Image(image.id(), image.name(), image.width(), image.height(), path));
-                        }
-                        guard.check();
-                        List<RenderModels.Image> completeImages = requireCompleteImages(request, images);
-                        if (queued.transientOutput) {
-                            retainTaskDirectory = true;
-                            return new RenderModels.Result(request.id(), completeImages, result.elapsedMillis(), false,
-                                    result.gpu(), taskDirectory);
-                        }
-                        List<RenderModels.Image> cachedImages = queued.auxiliary
-                                ? saveAuxiliary(request, completeImages, fileHash, packFingerprint)
-                                : cacheStore.save(request, completeImages, schematic, running.meta,
-                                        running.source, Main.VERSION, packFingerprint, result.elapsedMillis(), result.gpu());
-                        running.outputDir = folder.toAbsolutePath().normalize();
-                        return cacheStore.result(request, cachedImages, result.elapsedMillis(), result.cacheHit(), result.gpu());
-                    }
-                    if (!runtime.isAlive(slot)) throw new RenderFailure("RUNTIME_CRASH", "Minecraft GPU 运行时已退出");
-                    if (progressWatch.stalled(statusSnapshot, System.nanoTime())) {
-                        throw new RenderFailure("RUNTIME_STALLED", "GPU 渲染进度连续 " + (stallMillis / 1000)
-                                + " 秒未推进（" + running.stage + "），正在回收卡住的客户端");
-                    }
-                    Thread.sleep(100);
-                }
-                Files.deleteIfExists(target);
-                throw guard.failure();
+            CacheStore.CacheHit cached = queued.auxiliary || queued.transientOutput ? null
+                    : cacheStore.lookup(request, schematic, Main.VERSION, packFingerprint);
+            if (cached != null) {
+                running.outputDir = cached.directory().toAbsolutePath().normalize();
+                log.accept("命中统一投影缓存 " + fileHash + "，直接返回");
+                return new RenderModels.Result(request.id(), cached.images(), 0, true, cached.gpu());
             }
-        } catch (RenderFailure failure) {
-            if ("RUNTIME_STALLED".equals(failure.code)) {
-                runtime.recoverUnresponsive(slot, request.filename() + "：" + failure.getMessage());
+
+            if (queued.auxiliary) {
+                cacheStore.importProjection(schematic, request.filename());
+                List<RenderModels.Image> extra = auxiliaryHit(request, fileHash, packFingerprint);
+                if (!extra.isEmpty()) return new RenderModels.Result(request.id(), extra, 0, true, "cache");
+            } else if (!queued.transientOutput) {
+                cacheStore.invalidateImages(fileHash);
             }
-            if (("RUNTIME_CRASH".equals(failure.code) || "SCHEMATIC_INVALID".equals(failure.code))
-                    && !isMapArtRequest(request)) {
-                log.accept("Minecraft GPU 运行时异常退出，自动回退独立渲染器：" + failure.getMessage());
-                guard.check();
-                return renderWithStandaloneFallback(queued, running, fileHash, schematic, packFingerprint, guard);
+
+            guard.check();
+            if (cancelEpoch != epochAtStart) throw new RenderFailure("CANCELLED", "任务已手动终止");
+
+            String id = UUID.randomUUID().toString();
+            Path task = root.resolve(id);
+            taskDirectory = task;
+            Path folder = queued.transientOutput ? task.resolve("projection") : cacheStore.directory().resolve(fileHash);
+            Path input = folder.resolve(CacheStore.safeProjectionFilename(request.filename()));
+            if (!queued.transientOutput && Files.isRegularFile(folder.resolve("about.json5"))) {
+                // 同一哈希的首次文件名必须保持稳定，CacheStore.save 会再次确认该名称。
+                try {
+                    JsonObject about = Protocol.GSON.fromJson(Files.readString(folder.resolve("about.json5")), JsonObject.class);
+                    String stored = about == null || !about.has("存储投影文件名") ? "" : about.get("存储投影文件名").getAsString();
+                    if (!stored.isBlank()) input = folder.resolve(stored);
+                } catch (RuntimeException ignored) { }
             }
-            throw failure;
+            Files.createDirectories(folder);
+            if (!Files.exists(input)) Files.write(input, schematic);
+            Path output = task.resolve("output");
+            running.outputDir = queued.transientOutput ? output.toAbsolutePath().normalize() : folder.toAbsolutePath().normalize();
+            Files.createDirectories(output);
+
+            long startedNanos = System.nanoTime();
+            List<RenderModels.Image> images;
+            String engineLabel;
+
+            if (isMapArtRequest(request)) {
+                running.stage = "map-art-colors";
+                log.accept("正在使用内置地图色渲染地图画 " + request.filename() + "（免客户端）");
+                Path basePack = runtime.vanillaBasePack();
+                Path imagePath = output.resolve("extra-map-art.png");
+                MapArtRenderer.MapArtResult mapRes = MapArtRenderer.renderMapArt(input, basePack, enabledResourcePacks(), imagePath);
+                images = List.of(new RenderModels.Image("extra-map-art", "extra-map-art.png",
+                        mapRes.width(), mapRes.height(), imagePath));
+                engineLabel = ENGINE_NAME;
+            } else {
+                String mode = AgentConfig.normalizeRenderEngine(config.renderEngine);
+                boolean useClient = "client".equals(mode);
+                if ("auto".equals(mode)) {
+                    if (runtime.isAlive(running.slot)) {
+                        useClient = true;
+                        log.accept("MC 客户端常驻就绪，沿用客户端渲染 " + request.filename());
+                    } else {
+                        LitematicEntityProbe.Result probe = LitematicEntityProbe.inspect(schematic);
+                        if (probe.needsClientEngine()) {
+                            useClient = true;
+                            log.accept("检测到实体/可视化方块实体（实体=" + probe.entityCount()
+                                    + "，方块实体=" + probe.visualBlockEntityCount() + "），调度 MC 26.3 客户端渲染 " + request.filename());
+                        }
+                    }
+                }
+                if (useClient) {
+                    ClientRenderOutcome outcome = renderWithMinecraftClientOrFallback(
+                            request, running, running.slot, epochAtStart, guard, input, output, schematic);
+                    images = outcome.images();
+                    startedNanos = outcome.elapsedSource() >= 0
+                            ? System.nanoTime() - outcome.elapsedSource() * 1_000_000L
+                            : startedNanos;
+                    engineLabel = outcome.engine();
+                } else {
+                    images = renderWithStandalone(request, running, epochAtStart, guard, input, output);
+                    engineLabel = ENGINE_NAME;
+                }
+            }
+
+            long elapsedMillis = Math.max(0L, (System.nanoTime() - startedNanos) / 1_000_000L);
+            guard.check();
+            List<RenderModels.Image> completeImages = requireCompleteImages(request, images);
+            if (queued.transientOutput) {
+                retainTaskDirectory = true;
+                return new RenderModels.Result(request.id(), completeImages, elapsedMillis, false,
+                        engineLabel, taskDirectory);
+            }
+            List<RenderModels.Image> cachedImages = queued.auxiliary
+                    ? saveAuxiliary(request, completeImages, fileHash, packFingerprint)
+                    : cacheStore.save(request, completeImages, schematic, running.meta,
+                            running.source, Main.VERSION, packFingerprint, elapsedMillis, engineLabel);
+            running.outputDir = folder.toAbsolutePath().normalize();
+            return cacheStore.result(request, cachedImages, elapsedMillis, false, engineLabel);
         } finally {
             if (taskDirectory != null && !retainTaskDirectory) deleteTreeQuietly(taskDirectory);
             if (locked) cacheLock.lock.unlock();
@@ -496,57 +479,179 @@ final class RenderService implements AutoCloseable {
         }
     }
 
-    private RenderModels.Result renderWithStandaloneFallback(QueuedTask queued, RunningTask running,
-                                                               String fileHash, byte[] schematic,
-                                                               String packFingerprint, RenderTaskTimeout guard) throws Exception {
-        Path temporary = Files.createTempDirectory(root, "software-fallback-");
-        long started = System.nanoTime();
-        boolean retainTemporary = false;
+    private record ClientRenderOutcome(List<RenderModels.Image> images, String engine, long elapsedSource) {}
+
+    private ClientRenderOutcome renderWithMinecraftClientOrFallback(RenderModels.Request request, RunningTask running,
+                                                                    int slot, long epochAtStart, RenderTaskTimeout guard,
+                                                                    Path input, Path output, byte[] schematic) throws Exception {
         try {
-            Path input = temporary.resolve(CacheStore.safeProjectionFilename(queued.request.filename()));
-            Path output = temporary.resolve("output");
-            Files.createDirectories(output);
-            Files.write(input, schematic);
-            List<Path> packs = new ArrayList<>();
-            if (config.resourcePacks != null) {
-                for (AgentConfig.ResourcePackEntry pack : config.resourcePacks) {
-                    if (pack.enabled() && Files.isRegularFile(Path.of(pack.path()))) packs.add(Path.of(pack.path()));
-                }
+            return renderWithMinecraftClient(request, running, slot, epochAtStart, guard, input, output);
+        } catch (RenderFailure failure) {
+            if ("CANCELLED".equals(failure.code) || "TIMEOUT".equals(failure.code)
+                    || "OUTPUT_TOO_LARGE".equals(failure.code) || "INVALID_VIEW".equals(failure.code)) {
+                throw failure;
             }
-            try (PreviewEngine engine = PreviewEngine.load(input, runtime.minecraftClientJar(), packs)) {
+            if ("RUNTIME_STALLED".equals(failure.code)) {
+                runtime.recoverUnresponsive(slot, request.filename() + "：" + failure.getMessage());
+            }
+            log.accept("Minecraft 客户端渲染不可用，自动回退内置平滑光照引擎：" + failure.getMessage());
+            guard.check();
+            if (cancelEpoch != epochAtStart) throw new RenderFailure("CANCELLED", "任务已手动终止");
+            cleanOutputDirectory(output);
+            return new ClientRenderOutcome(renderWithStandalone(request, running, epochAtStart, guard, input, output), ENGINE_NAME, -1L);
+        } catch (IOException | RuntimeException error) {
+            log.accept("Minecraft 客户端启动或通信失败，自动回退内置平滑光照引擎：" + error.getMessage());
+            guard.check();
+            if (cancelEpoch != epochAtStart) throw new RenderFailure("CANCELLED", "任务已手动终止");
+            cleanOutputDirectory(output);
+            return new ClientRenderOutcome(renderWithStandalone(request, running, epochAtStart, guard, input, output), ENGINE_NAME, -1L);
+        }
+    }
+
+    private ClientRenderOutcome renderWithMinecraftClient(RenderModels.Request request, RunningTask running,
+                                                          int slot, long epochAtStart, RenderTaskTimeout guard,
+                                                          Path input, Path output) throws Exception {
+        running.stage = "starting-client";
+        runtime.ensureRunning(slot, guard.remaining());
+        guard.check();
+        if (cancelEpoch != epochAtStart) throw new RenderFailure("CANCELLED", "任务已手动终止");
+
+        String jobId = UUID.randomUUID().toString();
+        Path bridge = runtime.slotBridgeDirectory(slot);
+        Path jobs = bridge.resolve("jobs");
+        Path resultPath = bridge.resolve("results").resolve(jobId + ".result.json");
+        Files.createDirectories(jobs);
+        Files.createDirectories(resultPath.getParent());
+
+        record RuntimeHighlightRule(String pattern, int color) {}
+        record RuntimeJobPayload(String id, String input, String outputDirectory, List<RenderModels.View> views,
+                                 String blockHighlightMode, Integer blockHighlightColor,
+                                 List<RuntimeHighlightRule> blockHighlights,
+                                 float blockHighlightThickness, float blockHighlightSpread) {}
+        dev.qqbot.standalone.BlockHighlightMode hlMode = config.effectiveBlockHighlightMode();
+        List<RuntimeHighlightRule> jobHighlights = hlMode == dev.qqbot.standalone.BlockHighlightMode.RULES
+                ? config.activeBlockHighlights().stream()
+                        .map(rule -> new RuntimeHighlightRule(rule.pattern(), rule.colorArgb()))
+                        .toList()
+                : List.of();
+        RuntimeJobPayload payload = new RuntimeJobPayload(jobId, input.toAbsolutePath().normalize().toString(),
+                output.toAbsolutePath().normalize().toString(), request.views(),
+                hlMode.serialized(), config.blockHighlightDefaultColorArgb(), jobHighlights,
+                config.blockHighlightThicknessFloat(), config.blockHighlightSpreadFloat());
+        Path temporary = jobs.resolve(jobId + ".job.json.tmp");
+        Path target = jobs.resolve(jobId + ".job.json");
+        Files.writeString(temporary, Protocol.GSON.toJson(payload));
+        Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING);
+        log.accept("已提交 MC 26.3 GPU 渲染任务 " + request.filename() + "，视角数 " + request.views().size() + "（客户端 " + (slot + 1) + "）");
+
+        long startedNanos = System.nanoTime();
+        long stallMillis = Math.max(1_000L, Long.getLong("gpu.render.stallTimeoutMillis", 120_000L));
+        RuntimeProgressWatch progressWatch = new RuntimeProgressWatch(TimeUnit.MILLISECONDS.toNanos(stallMillis), startedNanos);
+        while (!guard.expired()) {
+            if (cancelEpoch != epochAtStart) {
+                Files.deleteIfExists(target);
+                throw new RenderFailure("CANCELLED", "任务已手动终止");
+            }
+            RenderModels.RuntimeStatus statusSnapshot = runtime.currentStatus(slot);
+            running.stage = statusSnapshot != null && statusSnapshot.stage() != null ? statusSnapshot.stage() : "";
+            if (Files.exists(resultPath)) {
+                RenderModels.RuntimeResult result = Protocol.GSON.fromJson(Files.readString(resultPath), RenderModels.RuntimeResult.class);
+                Files.deleteIfExists(resultPath);
+                if (result == null || !result.success()) {
+                    throw new RenderFailure(result == null ? "INVALID_RUNTIME_RESULT" : result.errorCode(),
+                            result == null ? "GPU 运行时返回无效结果" : result.error());
+                }
                 List<RenderModels.Image> images = new ArrayList<>();
-                for (RenderModels.View view : queued.request.views()) {
-                    guard.check();
-                    int renderWidth = Math.multiplyExact(view.width(), view.supersampling());
-                    int renderHeight = Math.multiplyExact(view.height(), view.supersampling());
-                    int renderSize = Math.max(renderWidth, renderHeight);
-                    BufferedImage source = engine.renderFrame(view.yaw(), view.pitch(),
-                            view.autoFill() == null || view.autoFill()
-                                    ? 1.0 : (view.zoom() == null ? 1.0 : view.zoom()), renderSize);
-                    BufferedImage target = FallbackImageProcessor.process(source, view);
-                    Path imagePath = output.resolve(view.id() + ".png");
-                    if (!ImageIO.write(target, "png", imagePath.toFile())) {
-                        throw new RenderFailure("INVALID_IMAGE", "独立渲染器无法写出 PNG");
+                for (RenderModels.RuntimeImage image : result.images()) {
+                    Path path = Path.of(image.path()).toAbsolutePath().normalize();
+                    if (!path.startsWith(output.toAbsolutePath().normalize()) || !isPng(path)) {
+                        throw new RenderFailure("INVALID_IMAGE", "GPU 运行时返回了无效图片路径或内容");
                     }
-                    images.add(new RenderModels.Image(view.id(), view.id() + ".png", view.width(), view.height(), imagePath));
+                    images.add(new RenderModels.Image(image.id(), image.name(), image.width(), image.height(), path));
                 }
-                long elapsed = (System.nanoTime() - started) / 1_000_000L;
                 guard.check();
-                if (queued.transientOutput) {
-                    retainTemporary = true;
-                    running.outputDir = output.toAbsolutePath().normalize();
-                    return new RenderModels.Result(queued.request.id(), images, elapsed, false,
-                            "software-fallback", temporary);
-                }
-                List<RenderModels.Image> cached = queued.auxiliary
-                        ? saveAuxiliary(queued.request, images, fileHash, packFingerprint)
-                        : cacheStore.save(queued.request, images, schematic, running.meta,
-                                "独立渲染器回退", Main.VERSION, packFingerprint, elapsed, "software-fallback");
-                running.outputDir = cacheStore.directory().resolve(fileHash).toAbsolutePath().normalize();
-                return cacheStore.result(queued.request, cached, elapsed, false, "software-fallback");
+                String gpu = result.gpu() == null || result.gpu().isBlank() ? "mc-26.3-client" : result.gpu();
+                return new ClientRenderOutcome(images, gpu, result.elapsedMillis());
             }
-        } finally {
-            if (!retainTemporary) deleteTreeQuietly(temporary);
+            if (!runtime.isAlive(slot)) throw new RenderFailure("RUNTIME_CRASH", "Minecraft GPU 运行时已退出");
+            if (progressWatch.stalled(statusSnapshot, System.nanoTime())) {
+                throw new RenderFailure("RUNTIME_STALLED", "GPU 渲染进度连续 " + (stallMillis / 1000)
+                        + " 秒未推进（" + running.stage + "），正在回收卡住的客户端");
+            }
+            Thread.sleep(50);
+        }
+        Files.deleteIfExists(target);
+        throw guard.failure();
+    }
+
+    private List<RenderModels.Image> renderWithStandalone(RenderModels.Request request, RunningTask running,
+                                                          long epochAtStart, RenderTaskTimeout guard,
+                                                          Path input, Path output) throws Exception {
+        running.stage = "building-mesh";
+        log.accept("正在使用内置平滑光照引擎渲染 " + request.filename() + "，视角数 " + request.views().size() + "（免客户端）");
+        Path basePack = runtime.vanillaBasePack();
+        List<Path> packs = enabledResourcePacks();
+        RenderOptions options = new RenderOptions(false, true, config.nightVisionEnabled, config.nightVisionLevel,
+                config.effectiveBlockHighlightMode(), config.blockHighlightDefaultColorArgb(), config.activeBlockHighlights(),
+                config.blockHighlightThicknessFloat(), config.blockHighlightSpreadFloat());
+        List<RenderModels.Image> images = new ArrayList<>(request.views().size());
+        try (PreviewEngine engine = PreviewEngine.loadCached(input, basePack, packs, options)) {
+            for (RenderModels.View view : request.views()) {
+                guard.check();
+                if (cancelEpoch != epochAtStart) throw new RenderFailure("CANCELLED", "任务已手动终止");
+                running.stage = "rendering-" + view.id();
+                int bgArgb = parseBackgroundRgb(view.background());
+                double zoom = view.zoom() == null ? 1.0 : view.zoom();
+                boolean autoFill = view.autoFill() == null || view.autoFill();
+                BufferedImage rendered = engine.renderView(
+                        view.yaw(), view.pitch(), zoom, autoFill,
+                        view.width(), view.height(), view.supersampling(),
+                        bgArgb, view.transparentBackground(), view.brightnessFactor());
+                Path imagePath = output.resolve(view.id() + ".png");
+                try {
+                    if (!ImageIO.write(rendered, "png", imagePath.toFile())) {
+                        throw new RenderFailure("INVALID_IMAGE", "无法写出渲染结果 PNG：" + view.id());
+                    }
+                } finally {
+                    rendered.flush();
+                }
+                images.add(new RenderModels.Image(view.id(), view.id() + ".png",
+                        view.width(), view.height(), imagePath));
+            }
+        }
+        return images;
+    }
+
+    private static void cleanOutputDirectory(Path output) {
+        try {
+            if (!Files.isDirectory(output)) return;
+            try (var files = Files.list(output)) {
+                for (Path file : files.toList()) {
+                    if (Files.isRegularFile(file)) Files.deleteIfExists(file);
+                }
+            }
+        } catch (IOException ignored) {}
+    }
+
+    private List<Path> enabledResourcePacks() {
+        List<Path> packs = new ArrayList<>();
+        if (config.resourcePacks != null) {
+            for (AgentConfig.ResourcePackEntry pack : config.resourcePacks) {
+                if (pack != null && pack.enabled() && pack.path() != null) {
+                    Path p = Path.of(pack.path());
+                    if (Files.isRegularFile(p)) packs.add(p);
+                }
+            }
+        }
+        return packs;
+    }
+
+    private static int parseBackgroundRgb(String value) {
+        try {
+            String text = value == null ? "#000000" : value.trim();
+            return Color.decode(text.isEmpty() ? "#000000" : text).getRGB();
+        } catch (RuntimeException ignored) {
+            return 0x000000;
         }
     }
 
@@ -675,8 +780,8 @@ final class RenderService implements AutoCloseable {
 
     @Override public void close() {
         closed.set(true);
-        timeoutTimer.shutdownNow();
         idleTimer.shutdownNow();
+        timeoutTimer.shutdownNow();
         List<QueuedTask> pending = tasks.close();
         for (QueuedTask task : pending) {
             task.future.completeExceptionally(new RenderFailure("CLOSED", "渲染服务已关闭"));

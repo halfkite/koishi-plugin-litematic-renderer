@@ -60,3 +60,10 @@ webgl-centered-isometric.png
 /gpu-render-agent/plugins/
 /assets/standalone-renderer/litematic-standalone-renderer-0.2.7.jar
 /.zcode/
+/local-outputs/
+/build-artifacts/
+.tmp-*/
+/shadow-test-results*/
+/pre-release-agent-*/
+/beacon-*/
+/logs/

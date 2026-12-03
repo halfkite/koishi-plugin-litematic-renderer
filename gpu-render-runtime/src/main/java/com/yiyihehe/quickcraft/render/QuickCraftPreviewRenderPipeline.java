@@ -7,11 +7,12 @@ import com.mojang.renderpearl.api.vertex.VertexFormat;
 import net.minecraft.client.renderer.ShaderDefines;
 import net.minecraft.resources.Identifier;
 
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.WeakHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -21,7 +22,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * behavior while the virtual void cannot make them uniformly dark.
  */
 public final class QuickCraftPreviewRenderPipeline {
-    private static final Map<RenderPipeline, RenderPipeline> CACHE = new ConcurrentHashMap<>();
+    private static final Map<RenderPipeline, RenderPipeline> CACHE = Collections.synchronizedMap(new WeakHashMap<>());
     private static final AtomicInteger NEXT_ID = new AtomicInteger();
 
     private QuickCraftPreviewRenderPipeline() {
@@ -32,7 +33,15 @@ public final class QuickCraftPreviewRenderPipeline {
         if (!vertexShader.endsWith(":core/entity") && !vertexShader.equals("core/entity")) {
             return original;
         }
-        return CACHE.computeIfAbsent(original, QuickCraftPreviewRenderPipeline::create);
+        synchronized (CACHE) {
+            RenderPipeline cached = CACHE.get(original);
+            if (cached != null) {
+                return cached;
+            }
+            RenderPipeline created = create(original);
+            CACHE.put(original, created);
+            return created;
+        }
     }
 
     private static RenderPipeline create(RenderPipeline original) {

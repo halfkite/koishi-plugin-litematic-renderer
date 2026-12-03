@@ -1,5 +1,7 @@
 package dev.qqbot.gpuagent;
 
+import dev.qqbot.standalone.PreviewEngine;
+
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -35,10 +37,12 @@ final class ResourcePackManager {
         collectZipFiles(managed, candidates);
         if (candidates.isEmpty()) {
             Path runtime = root.resolve("runtime");
-            collectZipFiles(runtime.resolve("game/resourcepacks"), candidates);
-            try (var children = Files.list(runtime)) {
-                for (Path child : children.filter(Files::isDirectory).toList()) {
-                    if (child.getFileName().toString().matches("game-\\d+")) collectZipFiles(child.resolve("resourcepacks"), candidates);
+            if (Files.isDirectory(runtime)) {
+                collectZipFiles(runtime.resolve("game/resourcepacks"), candidates);
+                try (var children = Files.list(runtime)) {
+                    for (Path child : children.filter(Files::isDirectory).toList()) {
+                        if (child.getFileName().toString().matches("game-\\d+")) collectZipFiles(child.resolve("resourcepacks"), candidates);
+                    }
                 }
             }
         }
@@ -100,27 +104,16 @@ final class ResourcePackManager {
         for (int slot = 0; slot < gameDirectories.size(); slot++) {
             if (runtime.isAlive(slot)) wasRunning.add(slot);
         }
-        runtime.stop();
+        if (!wasRunning.isEmpty()) runtime.stop();
         try {
-            List<String> enabled = new ArrayList<>();
-            for (int index = 0; index < entries.size(); index++) {
-                var entry = entries.get(index);
-                if (!entry.enabled()) continue;
-                Path source = Path.of(entry.path()).toAbsolutePath().normalize();
-                String targetName = "%03d-%s-%s".formatted(index, sha256(source).substring(0, 12),
-                        source.getFileName().toString().replaceAll("[^A-Za-z0-9._-]", "_"));
-                enabled.add("file/" + targetName);
-                for (Path gameDirectory : gameDirectories) {
-                    Files.createDirectories(gameDirectory.resolve("resourcepacks"));
-                    Files.copy(source, gameDirectory.resolve("resourcepacks").resolve(targetName), StandardCopyOption.REPLACE_EXISTING);
-                }
-            }
+            List<String> enabled = copyPacksAndBuildEnabledList(entries, gameDirectories);
             for (Path gameDirectory : gameDirectories) writePackOptions(gameDirectory.resolve("options.txt"), enabled);
             for (int slot : wasRunning) runtime.ensureRunning(slot, Duration.ofMinutes(5));
             config.resourcePacks = new ArrayList<>(entries);
-            log.accept("资源包已重载，启用 " + enabled.size() + " 个（覆盖 " + gameDirectories.size() + " 个渲染客户端）");
+            PreviewEngine.invalidateCache();
+            log.accept("资源包已重载，启用 " + enabled.size() + " 个（已同步 " + gameDirectories.size() + " 个客户端槽位与内置引擎）");
         } catch (Throwable error) {
-            runtime.stop();
+            if (!wasRunning.isEmpty()) runtime.stop();
             for (int index = 0; index < gameDirectories.size(); index++) {
                 byte[] previous = previousOptions.get(index);
                 Path options = gameDirectories.get(index).resolve("options.txt");
@@ -134,13 +127,42 @@ final class ResourcePackManager {
         }
     }
 
-    private static void validate(Path path) throws IOException {
-        if (!Files.isRegularFile(path) || !path.getFileName().toString().toLowerCase().endsWith(".zip")) {
-            throw new IOException("资源包必须是可读取的 ZIP：" + path);
+    /** 启动单个客户端槽位前同步当前启用资源包与 options.txt，不触发 stop/restart 递归。 */
+    static void syncPackFilesToSlot(Path gameDirectory, List<AgentConfig.ResourcePackEntry> entries, Consumer<String> log) {
+        if (gameDirectory == null || entries == null) return;
+        try {
+            List<AgentConfig.ResourcePackEntry> valid = new ArrayList<>();
+            for (var entry : entries) {
+                if (entry == null || entry.path() == null || entry.path().isBlank()) continue;
+                Path path = Path.of(entry.path());
+                if (Files.isRegularFile(path)) valid.add(entry);
+            }
+            List<String> enabled = copyPacksAndBuildEnabledList(valid, List.of(gameDirectory));
+            writePackOptions(gameDirectory.resolve("options.txt"), enabled);
+        } catch (Throwable error) {
+            if (log != null) log.accept("同步资源包至客户端目录失败：" + error.getMessage());
         }
-        try (ZipFile zip = new ZipFile(path.toFile())) {
-            if (zip.getEntry("pack.mcmeta") == null) throw new IOException("资源包缺少 pack.mcmeta：" + path.getFileName());
+    }
+
+    private static List<String> copyPacksAndBuildEnabledList(List<AgentConfig.ResourcePackEntry> entries, List<Path> gameDirectories) throws Exception {
+        List<String> enabled = new ArrayList<>();
+        for (int index = 0; index < entries.size(); index++) {
+            var entry = entries.get(index);
+            if (entry == null || !entry.enabled()) continue;
+            Path source = Path.of(entry.path()).toAbsolutePath().normalize();
+            String targetName = "%03d-%s-%s".formatted(index, sha256(source).substring(0, 12),
+                    source.getFileName().toString().replaceAll("[^A-Za-z0-9._-]", "_"));
+            enabled.add("file/" + targetName);
+            for (Path gameDirectory : gameDirectories) {
+                Path targetDir = gameDirectory.resolve("resourcepacks");
+                Files.createDirectories(targetDir);
+                Path target = targetDir.resolve(targetName);
+                if (!Files.exists(target) || Files.size(target) != Files.size(source) || Files.mismatch(target, source) != -1L) {
+                    Files.copy(source, target, StandardCopyOption.REPLACE_EXISTING);
+                }
+            }
         }
+        return enabled;
     }
 
     private static void writePackOptions(Path options, List<String> packs) throws IOException {
@@ -159,5 +181,14 @@ final class ResourcePackManager {
             for (int read; (read = input.read(buffer)) >= 0;) if (read > 0) digest.update(buffer, 0, read);
         }
         return HexFormat.of().formatHex(digest.digest());
+    }
+
+    private static void validate(Path path) throws IOException {
+        if (!Files.isRegularFile(path) || !path.getFileName().toString().toLowerCase().endsWith(".zip")) {
+            throw new IOException("资源包必须是可读取的 ZIP：" + path);
+        }
+        try (ZipFile zip = new ZipFile(path.toFile())) {
+            if (zip.getEntry("pack.mcmeta") == null) throw new IOException("资源包缺少 pack.mcmeta：" + path.getFileName());
+        }
     }
 }

@@ -49,7 +49,7 @@ final class PreviewPanel extends JPanel {
     private final JLabel status = new JLabel("预览未启用");
     private final JCheckBox enabled = new JCheckBox("启用软件预览");
     private final JLabel cameraLabel = new JLabel();
-    private final JButton exportButton = new JButton("导出当前视角（GPU 2048）");
+    private final JButton exportButton = new JButton("导出当前视角（2048 高清）");
 
     private volatile PreviewEngine engine;
     private volatile Path currentInput;
@@ -190,12 +190,7 @@ final class PreviewPanel extends JPanel {
                 return;
             }
             try {
-                Path clientJar = runtime.minecraftClientJar();
-                if (!Files.isRegularFile(clientJar)) {
-                    SwingUtilities.invokeLater(() -> status.setText("正在下载 Minecraft 运行时（首次需要）..."));
-                    runtime.ensureInstalled();
-                    clientJar = runtime.minecraftClientJar();
-                }
+                Path clientJar = runtime.vanillaBasePack();
                 PreviewEngine loaded = PreviewEngine.load(input, clientJar, enabledResourcePacks());
                 closeEngine();
                 engine = loaded;

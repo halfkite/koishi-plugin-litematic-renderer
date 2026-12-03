@@ -4,7 +4,7 @@ plugins {
 }
 
 group = 'dev.qqbot'
-version = '0.6.0'
+version = '0.7.0'
 
 repositories { mavenCentral() }
 
@@ -23,8 +23,13 @@ java {
 application { mainClass = 'dev.qqbot.gpuagent.Main' }
 
 processResources {
+    from('../assets/vanilla-resources') {
+        include 'Minecraft-26.2-Vanilla-Resources.zip'
+        into 'vanilla'
+        rename { 'vanilla-resources.zip' }
+    }
     from('../gpu-render-runtime/build/libs') {
-        include 'litematic-gpu-runtime-mc26.3-0.1.7.jar'
+        include 'litematic-gpu-runtime-mc26.3-0.1.12.jar'
         exclude '*-sources.jar'
         into 'renderer'
         rename { 'litematic-gpu-runtime.jar' }

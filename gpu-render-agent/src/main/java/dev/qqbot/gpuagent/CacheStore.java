@@ -282,6 +282,7 @@ final class CacheStore {
         about.addProperty("材质包指纹", packFingerprint);
         about.addProperty("夜视", config.nightVisionEnabled);
         about.addProperty("夜视亮度等级", Math.max(1, Math.min(15, config.nightVisionLevel)));
+        about.addProperty("方块高亮", config.effectiveBlockHighlightMode() != dev.qqbot.standalone.BlockHighlightMode.OFF);
         about.addProperty("光照配置", LIGHTING_PROFILE);
         String configurationFingerprint = configurationFingerprint(request, Main.VERSION, packFingerprint);
         about.addProperty("出图配置识别数", configurationFingerprint);
@@ -630,6 +631,29 @@ final class CacheStore {
         payload.addProperty("材质包指纹", nullToEmpty(packFingerprint));
         payload.addProperty("夜视", config.nightVisionEnabled);
         payload.addProperty("夜视亮度等级", Math.max(1, Math.min(15, config.nightVisionLevel)));
+        dev.qqbot.standalone.BlockHighlightMode hlMode = config.effectiveBlockHighlightMode();
+        if (hlMode == dev.qqbot.standalone.BlockHighlightMode.ALL) {
+            payload.addProperty("方块高亮", true);
+            payload.addProperty("方块高亮模式", "all");
+            payload.addProperty("方块高亮颜色", AgentConfig.normalizeHexColor(config.blockHighlightDefaultColor, "#FFFFFF"));
+            payload.addProperty("方块高亮粗细", config.blockHighlightThicknessFloat());
+            payload.addProperty("方块高亮扩散", config.blockHighlightSpreadFloat());
+            payload.addProperty("方块高亮发光版本", "glow-v4");
+        } else if (hlMode == dev.qqbot.standalone.BlockHighlightMode.RULES) {
+            payload.addProperty("方块高亮", true);
+            payload.addProperty("方块高亮模式", "rules");
+            JsonArray highlightRules = new JsonArray();
+            for (dev.qqbot.standalone.BlockHighlightRule rule : config.activeBlockHighlights()) {
+                JsonObject item = new JsonObject();
+                item.addProperty("pattern", rule.pattern());
+                item.addProperty("color", String.format(java.util.Locale.ROOT, "#%06X", rule.colorArgb() & 0xFFFFFF));
+                highlightRules.add(item);
+            }
+            payload.add("方块高亮规则", highlightRules);
+            payload.addProperty("方块高亮粗细", config.blockHighlightThicknessFloat());
+            payload.addProperty("方块高亮扩散", config.blockHighlightSpreadFloat());
+            payload.addProperty("方块高亮发光版本", "glow-v4");
+        }
         payload.addProperty("光照配置", LIGHTING_PROFILE);
         payload.add("视角", Protocol.GSON.toJsonTree(normalizedViews(request == null ? null : request.views())));
         return Protocol.GSON.toJson(payload);

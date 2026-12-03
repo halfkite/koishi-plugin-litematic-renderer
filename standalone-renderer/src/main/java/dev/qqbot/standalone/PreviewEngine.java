@@ -9,9 +9,8 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 交互式预览门面：加载一次投影与材质，之后可反复渲染任意 yaw/pitch/zoom 的单帧图像。
- * 供 gpu-render-agent 的 Swing 预览画布使用，与命令行渲染共用同一套软件光栅化实现。
- * 非线程安全：renderFrame 必须由同一个线程（或外部串行化）调用。
+ * 交互式与高速客户端外渲染门面：加载一次投影与材质并烘焙平滑光照网格，
+ * 之后可渲染任意 yaw/pitch/zoom/分辨率 的单帧图像或高清视图。
  */
 public final class PreviewEngine implements AutoCloseable {
     /** zoom=1.0 时画面占画布的比例，与命令行默认 fill 一致。 */
@@ -19,37 +18,39 @@ public final class PreviewEngine implements AutoCloseable {
 
     private final SoftwareRenderer renderer;
     private final SoftwareRenderer.BakedMesh mesh;
-    private final ResourcePacks resources;
+    private final ResourcePacks ownedResources;
     private final int blockCount;
     /** 已渲染帧缓存：来回切换 180°/预设视角时直接命中，无需重新光栅化。 */
     private final Map<Long, BufferedImage> frameCache = new LinkedHashMap<>(64, 0.75f, true) {
         @Override protected boolean removeEldestEntry(Map.Entry<Long, BufferedImage> eldest) { return size() > 48; }
     };
 
-    private PreviewEngine(SoftwareRenderer renderer, SoftwareRenderer.BakedMesh mesh, ResourcePacks resources, int blockCount) {
+    private PreviewEngine(SoftwareRenderer renderer, SoftwareRenderer.BakedMesh mesh,
+                          ResourcePacks ownedResources, int blockCount) {
         this.renderer = renderer;
         this.mesh = mesh;
-        this.resources = resources;
+        this.ownedResources = ownedResources;
         this.blockCount = blockCount;
     }
 
     /**
-     * 加载投影并烘焙材质与可见面网格（耗时操作，调用方应放在后台线程）。
-     * 烘焙耗时约等于软件渲染一帧；之后每帧只需旋转/投影/光栅化，可实现交互式预览。
-     *
-     * @param minecraftJar  官方客户端 jar，用于内置材质
-     * @param resourcePacks 按低到高优先级排列的资源包，可为空
+     * 加载投影并烘焙材质、平滑光照与可见面网格（独立持有 ResourcePacks，close 时释放）。
      */
     public static PreviewEngine load(Path litematic, Path minecraftJar, List<Path> resourcePacks) throws IOException {
+        return load(litematic, minecraftJar, resourcePacks, RenderOptions.DEFAULT);
+    }
+
+    public static PreviewEngine load(Path litematic, Path minecraftJar, List<Path> resourcePacks, RenderOptions options)
+            throws IOException {
         RenderCancellation.check();
         if (!Files.isRegularFile(litematic)) throw new IOException("投影文件不存在: " + litematic);
-        if (!Files.isRegularFile(minecraftJar)) throw new IOException("Minecraft 客户端 jar 不存在: " + minecraftJar);
+        if (!Files.exists(minecraftJar)) throw new IOException("基础材质包或客户端不存在: " + minecraftJar);
         ResourcePacks resources = new ResourcePacks(minecraftJar, resourcePacks == null ? List.of() : resourcePacks);
         try {
             ModelResolver models = new ModelResolver(resources);
             EntityModelResolver entityModels = new EntityModelResolver(resources, models);
             Litematic schematic = Litematic.read(litematic);
-            SoftwareRenderer renderer = new SoftwareRenderer(schematic, models, entityModels);
+            SoftwareRenderer renderer = new SoftwareRenderer(schematic, models, entityModels, options);
             SoftwareRenderer.BakedMesh mesh = renderer.bakeMesh();
             return new PreviewEngine(renderer, mesh, resources, schematic.blocks().size());
         } catch (IOException | RuntimeException error) {
@@ -58,14 +59,28 @@ public final class PreviewEngine implements AutoCloseable {
         }
     }
 
+    /**
+     * 使用进程级材质包与模型缓存加载投影：重复渲染不同投影时无需重新解析资源包与方块模型 JSON。
+     */
+    public static PreviewEngine loadCached(Path litematic, Path basePack, List<Path> resourcePacks, RenderOptions options)
+            throws IOException {
+        RenderCancellation.check();
+        if (!Files.isRegularFile(litematic)) throw new IOException("投影文件不存在: " + litematic);
+        ResourcePackCache.Bundle bundle = ResourcePackCache.get(basePack, resourcePacks);
+        Litematic schematic = Litematic.read(litematic);
+        SoftwareRenderer renderer = new SoftwareRenderer(schematic, bundle.models(), bundle.entityModels(), options);
+        SoftwareRenderer.BakedMesh mesh = renderer.bakeMesh();
+        return new PreviewEngine(renderer, mesh, null, schematic.blocks().size());
+    }
+
+    public static void invalidateCache() {
+        ResourcePackCache.invalidate();
+    }
+
     public int blockCount() { return blockCount; }
 
     /**
      * 渲染一帧 size×size 的 ARGB 预览图（透明背景，由画布决定底色）。
-     *
-     * @param yawDegrees   水平旋转角（度）
-     * @param pitchDegrees 俯仰角（度，正值向下俯视）
-     * @param zoom         相对默认取景的缩放倍数，1.0 即默认取景
      */
     public BufferedImage renderFrame(double yawDegrees, double pitchDegrees, double zoom, int size) {
         RenderCancellation.check();
@@ -80,6 +95,18 @@ public final class PreviewEngine implements AutoCloseable {
         return frame;
     }
 
+    /**
+     * 使用多线程平滑光照软件管线直接渲染最终目标尺寸与视角配置的图像。
+     */
+    public BufferedImage renderView(double yawDegrees, double pitchDegrees, double zoom, boolean autoFill,
+                                    int width, int height, int supersampling, int backgroundArgb,
+                                    boolean transparentBackground, double brightness) {
+        RenderCancellation.check();
+        return renderer.renderView(mesh, new SoftwareRenderer.ViewSpec(
+                width, height, supersampling, yawDegrees, pitchDegrees, zoom, autoFill,
+                backgroundArgb, transparentBackground, brightness));
+    }
+
     private static long cacheKey(double yawDegrees, double pitchDegrees, double fill, int size) {
         long yaw = Math.floorMod(Math.round(yawDegrees * 4), 1440);
         long pitch = Math.round(pitchDegrees * 4);
@@ -87,5 +114,7 @@ public final class PreviewEngine implements AutoCloseable {
         return ((yaw * 721 + pitch) * 262147 + scaledFill) * 4096 + size;
     }
 
-    @Override public void close() throws IOException { resources.close(); }
+    @Override public void close() throws IOException {
+        if (ownedResources != null) ownedResources.close();
+    }
 }

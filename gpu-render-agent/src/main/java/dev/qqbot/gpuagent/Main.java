@@ -14,7 +14,7 @@ import java.util.function.Consumer;
 
 public final class Main {
     /** 工具版本号：与 build.gradle 和预发布包名保持一致。 */
-    public static final String VERSION = "0.6.0";
+    public static final String VERSION = "0.7.0";
 
     private Main() {}
 
@@ -64,12 +64,67 @@ public final class Main {
     }
 
     private static void runCli(Path root, AgentConfig config, String[] args) throws Exception {
-        if (args.length != 4 || (!"--render".equals(args[0]) && !"--map-art".equals(args[0]))
+        String mode = args.length >= 1 ? args[0] : "";
+        if (args.length < 4
+                || (!"--render".equals(mode) && !"--map-art".equals(mode))
                 || !"--output".equals(args[2])) {
-            System.err.println("用法：java -jar litematic-gpu-agent-" + VERSION
-                    + "-all.jar --render|--map-art FILE.litematic --output DIRECTORY");
-            System.exit(2);
+            printCliUsageAndExit();
         }
+        boolean highlightAllRequested = false;
+        List<String> highlightSpecs = new java.util.ArrayList<>();
+        for (int index = 4; index < args.length; index++) {
+            String flag = args[index];
+            if ("--engine".equals(flag) && index + 1 < args.length) {
+                config.renderEngine = AgentConfig.normalizeRenderEngine(args[++index]);
+            } else if ("--highlight".equals(flag)) {
+                if (index + 1 < args.length && !args[index + 1].startsWith("--")) {
+                    highlightSpecs.add(args[++index]);
+                } else {
+                    highlightAllRequested = true;
+                }
+            } else if ("--highlight-color".equals(flag) && index + 1 < args.length) {
+                config.blockHighlightDefaultColor = AgentConfig.normalizeHexColor(args[++index], "#FFFFFF");
+            } else if ("--highlight-thickness".equals(flag) && index + 1 < args.length) {
+                config.blockHighlightThickness = parseCliDouble(args[++index]);
+            } else if ("--highlight-spread".equals(flag) && index + 1 < args.length) {
+                config.blockHighlightSpread = parseCliDouble(args[++index]);
+            } else {
+                printCliUsageAndExit();
+            }
+        }
+        if (highlightAllRequested || !highlightSpecs.isEmpty()) {
+            config.blockHighlightEnabled = true;
+            List<AgentConfig.BlockHighlightRule> cliRules = new java.util.ArrayList<>();
+            for (String spec : highlightSpecs) {
+                for (String token : spec.split(",")) {
+                    String trimmed = token.trim();
+                    if (trimmed.isEmpty()) continue;
+                    if ("all".equalsIgnoreCase(trimmed)) {
+                        highlightAllRequested = true;
+                        continue;
+                    }
+                    if (trimmed.matches("#?[0-9a-fA-F]{6}")) {
+                        config.blockHighlightDefaultColor = AgentConfig.normalizeHexColor(trimmed, "#FFFFFF");
+                        highlightAllRequested = true;
+                        continue;
+                    }
+                    int eq = trimmed.indexOf('=');
+                    if (eq > 0) {
+                        cliRules.add(new AgentConfig.BlockHighlightRule(
+                                trimmed.substring(0, eq), trimmed.substring(eq + 1), true));
+                    } else {
+                        cliRules.add(new AgentConfig.BlockHighlightRule(trimmed, "", true));
+                    }
+                }
+            }
+            if (!cliRules.isEmpty()) {
+                config.blockHighlightMode = "rules";
+                config.blockHighlightRules = cliRules;
+            } else if (highlightAllRequested) {
+                config.blockHighlightMode = "all";
+            }
+        }
+        config.normalizeBlockHighlightSettings();
         Path input = Path.of(args[1]).toAbsolutePath().normalize();
         Path output = Path.of(args[3]).toAbsolutePath().normalize();
         try (RenderService renderer = new RenderService(root, config)) {
@@ -93,28 +148,31 @@ public final class Main {
         }
     }
 
+    private static double parseCliDouble(String raw) {
+        try {
+            return Double.parseDouble(raw.trim());
+        } catch (RuntimeException ignored) {
+            printCliUsageAndExit();
+            return 0.0;
+        }
+    }
+
+    private static void printCliUsageAndExit() {
+        System.err.println("用法：java -jar litematic-gpu-agent-" + VERSION
+                + "-all.jar --render|--map-art FILE.litematic --output DIRECTORY [--engine auto|client|standalone] [--highlight block1,block2=#00FFFF] [--highlight-color #FFFFFF] [--highlight-thickness 1.0] [--highlight-spread 3.0]");
+        System.exit(2);
+    }
+
     private static void runBlockItemRegistryAudit(Path root, AgentConfig config, Path requestedOutput) throws Exception {
         Path output = requestedOutput.toAbsolutePath().normalize();
-        Files.createDirectories(output.getParent());
-        Path temporary = output.resolveSibling(output.getFileName() + ".part-" + UUID.randomUUID());
-        System.setProperty("gpu.render.block-item-map-output", temporary.toString());
-        try (RenderService renderer = new RenderService(root, config)) {
-            renderer.setLog(System.out::println);
-            renderer.runtime().ensureRunning(Duration.ofMinutes(3));
-            long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
-            while (!Files.isRegularFile(temporary) && System.nanoTime() < deadline) Thread.sleep(100);
-            if (!Files.isRegularFile(temporary)) throw new IOException("Minecraft 未能导出方块物品注册表");
-        } finally {
-            System.clearProperty("gpu.render.block-item-map-output");
-        }
-        try {
-            Files.move(temporary, output, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-        } finally {
-            Files.deleteIfExists(temporary);
+        if (output.getParent() != null) Files.createDirectories(output.getParent());
+        try (var bundled = Main.class.getResourceAsStream("/dev/qqbot/gpuagent/minecraft-26.3-block-item-map.json")) {
+            if (bundled == null) throw new IOException("安装包缺少内置方块物品映射表");
+            Files.copy(bundled, output, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
         }
         int count = com.google.gson.JsonParser.parseString(Files.readString(output)).getAsJsonObject()
                 .getAsJsonObject("blocks").size();
-        System.out.println("Minecraft 26.3 方块映射已导出：" + count + " 种方块，文件：" + output);
+        System.out.println("Minecraft 方块映射已导出：" + count + " 种方块，文件：" + output);
     }
 
     /** Linux 无桌面模式：渲染、HTTP v1、云端、机器人和 Web 后台共用同一生命周期。 */
@@ -190,12 +248,12 @@ public final class Main {
         System.out.println("      无桌面启动 Web 管理后台、机器人和渲染服务（默认端口 2618）");
         System.out.println("  java -jar litematic-gpu-agent-" + VERSION + "-all.jar --bot");
         System.out.println("      无桌面启动机器人和渲染服务，不启动 Web 后台");
-        System.out.println("  java -jar litematic-gpu-agent-" + VERSION + "-all.jar --render FILE.litematic --output DIRECTORY");
-        System.out.println("      使用内置 Minecraft 26.3 运行时渲染投影");
+        System.out.println("  java -jar litematic-gpu-agent-" + VERSION + "-all.jar --render FILE.litematic --output DIRECTORY [--engine auto|client|standalone] [--highlight block1,block2=#00FFFF]");
+        System.out.println("      使用双引擎或内置平滑光照引擎渲染投影（支持 --highlight 默认白色方块高亮）");
         System.out.println("  java -jar litematic-gpu-agent-" + VERSION + "-all.jar --map-art FILE.litematic --output DIRECTORY");
-        System.out.println("      按 Minecraft 方块地图颜色导出俯视像素图");
+        System.out.println("      按 Minecraft 方块地图颜色导出俯视像素图（免客户端）");
         System.out.println("  java -jar litematic-gpu-agent-" + VERSION + "-all.jar --audit-block-items --output FILE.json");
-        System.out.println("      从 Minecraft 26.3 注册表导出完整方块与物品对应关系");
+        System.out.println("      导出内置方块与物品对应关系映射表");
         System.out.println("  --version       显示版本");
         System.out.println("  --help          显示帮助");
     }

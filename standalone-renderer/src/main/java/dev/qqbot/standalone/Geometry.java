@@ -26,9 +26,12 @@ final class Geometry {
     }
 
     record Vertex(Vec3 position, double u, double v) {}
-    record Quad(Vertex[] vertices, BufferedImage texture, Direction cullFace, int tintIndex, boolean shade) {
+    record Quad(Vertex[] vertices, BufferedImage texture, Direction cullFace, int tintIndex, boolean shade, boolean cullable) {
         Quad(Vertex[] vertices, BufferedImage texture, Direction cullFace, int tintIndex) {
-            this(vertices, texture, cullFace, tintIndex, true);
+            this(vertices, texture, cullFace, tintIndex, true, false);
+        }
+        Quad(Vertex[] vertices, BufferedImage texture, Direction cullFace, int tintIndex, boolean shade) {
+            this(vertices, texture, cullFace, tintIndex, shade, false);
         }
     }
     record BakedModel(List<Quad> quads) {}

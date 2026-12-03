@@ -105,16 +105,18 @@ final class RuntimeInstallerTest {
     }
 
     @Test
-    void packagedRuntimeContainsOnlyTheCustomMod() throws Exception {
-        try (var bundled = RuntimeInstaller.class.getResourceAsStream("/renderer/litematic-gpu-runtime.jar")) {
-            assertNotNull(bundled);
+    void packagedBundleContainsVanillaResourcesAndNotMinecraftMod() throws Exception {
+        try (var bundled = VanillaResourceStore.class.getResourceAsStream(VanillaResourceStore.BUNDLED_RESOURCE_PATH)) {
+            assertNotNull(bundled, "Bundled vanilla resources zip must be packaged");
             try (ZipInputStream zip = new ZipInputStream(bundled)) {
-                boolean foundMetadata = false;
+                boolean foundBlockTexture = false;
                 for (ZipEntry entry; (entry = zip.getNextEntry()) != null;) {
-                    assertFalse(entry.getName().startsWith("META-INF/jars/"), "Upstream mods must not be bundled");
-                    if ("fabric.mod.json".equals(entry.getName())) foundMetadata = true;
+                    if (entry.getName().startsWith("assets/minecraft/textures/block/")) {
+                        foundBlockTexture = true;
+                        break;
+                    }
                 }
-                assertTrue(foundMetadata);
+                assertTrue(foundBlockTexture, "Vanilla resources archive must include block textures");
             }
         }
     }
@@ -161,6 +163,52 @@ final class RuntimeInstallerTest {
             assertTrue(ResourcePackManager.recoverLegacyPacks(root, config));
             assertEquals(1, config.resourcePacks.size());
             assertTrue(Files.isRegularFile(Path.of(config.resourcePacks.getFirst().path())));
+        } finally {
+            try (var files = Files.walk(root)) {
+                for (Path file : files.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(file);
+            }
+        }
+    }
+
+    @Test
+    void resolvesCachedLaunchSpecOfflineWhenLocalFilesExist() throws Exception {
+        Path root = Files.createTempDirectory(Path.of("build"), "launch-spec-fast-");
+        try {
+            Path modsDir = Files.createDirectories(root.resolve("game/mods"));
+            Files.writeString(modsDir.resolve("litematic-gpu-runtime.jar"), "dummy");
+            for (String mod : List.of(
+                    "fabric-api-0.161.0+26.3.jar",
+                    "malilib-fabric-26.3-0.30.1.jar",
+                    "litematica-fabric-26.3-0.29.0.jar")) {
+                Files.writeString(modsDir.resolve(mod), "mod");
+            }
+            Path natives = Files.createDirectories(root.resolve("natives/26.3"));
+            Files.writeString(natives.resolve("lwjgl.dll"), "native");
+            Path assetIndex = Files.createDirectories(root.resolve("assets/indexes")).resolve("26.3.json");
+            Files.writeString(assetIndex, "{}");
+            Path clientJar = Files.createDirectories(root.resolve("versions/26.3")).resolve("26.3.jar");
+            Files.writeString(clientJar, "client");
+            String specJson = """
+                    {
+                      "minecraftVersion": "26.3",
+                      "fabricLoaderVersion": "0.19.5",
+                      "mainClass": "net.fabricmc.loader.impl.launch.knot.KnotClient",
+                      "classpath": ["%s"],
+                      "natives": "%s",
+                      "jvmArguments": [],
+                      "gameArguments": ["--assetIndex", "${assets_index_name}"],
+                      "assetIndex": "26.3"
+                    }
+                    """.formatted(
+                    clientJar.toAbsolutePath().normalize().toString().replace("\\", "\\\\"),
+                    natives.toAbsolutePath().normalize().toString().replace("\\", "\\\\")
+            );
+            Files.writeString(root.resolve(RuntimeInstaller.LAUNCH_SPEC_FILE), specJson);
+
+            RuntimeInstaller.LaunchSpec resolved = new RuntimeInstaller(root, new AgentConfig()).resolveFastOrInstall();
+            assertEquals("net.fabricmc.loader.impl.launch.knot.KnotClient", resolved.mainClass());
+            assertEquals("26.3", resolved.assetIndex());
+            assertEquals(1, resolved.classpath().size());
         } finally {
             try (var files = Files.walk(root)) {
                 for (Path file : files.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(file);

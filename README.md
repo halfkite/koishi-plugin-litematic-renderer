@@ -11,7 +11,7 @@ Koishi 的 Minecraft Litematica 投影渲染插件：QQ 群里发 `.litematic` �
 
 | 引擎 | 说明 |
 |---|---|
-| gpuAgent | 独立 Agent 工具渲染（推荐）：内置 Minecraft 26.3 渲染器，无需强制独立显卡（仅 MP4 导出需要 GPU），支持并行渲染、内存保护、渲染记录 |
+| gpuAgent | 独立 Agent 工具渲染（推荐）：内置多线程平滑光照渲染引擎与原版材质库，**无需 Minecraft 客户端与独立显卡**（仅 MP4 导出需要 GPU/FFmpeg），支持真材质平滑光照、AO、含水渲染、地图画、并行渲染、内存保护、渲染记录 |
 | standalone | 插件内置独立 Java 渲染器：无需额外工具，支持 blockstate/模型/实体纹理与自定义材质包 |
 
 ## 主要特性

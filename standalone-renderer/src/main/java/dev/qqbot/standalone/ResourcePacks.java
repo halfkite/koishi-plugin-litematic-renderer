@@ -79,6 +79,7 @@ final class ResourcePacks implements Closeable {
     private final Map<String, Optional<byte[]>> bytes = new ConcurrentHashMap<>();
     private final Map<String, Optional<JsonElement>> json = new ConcurrentHashMap<>();
     private final Map<String, BufferedImage> images = new ConcurrentHashMap<>();
+    private final Map<BufferedImage, TextureData> textureDataCache = new ConcurrentHashMap<>();
     private final BufferedImage missingTexture = createMissingTexture();
 
     ResourcePacks(Path minecraftJar, List<Path> customPacks) throws IOException {
@@ -133,6 +134,14 @@ final class ResourcePacks implements Closeable {
     }
 
     BufferedImage missingTexture() { return missingTexture; }
+
+    TextureData textureData(BufferedImage image) {
+        return textureDataCache.computeIfAbsent(image, TextureData::new);
+    }
+
+    TextureData textureDataOrNull(BufferedImage image) {
+        return textureDataCache.get(image);
+    }
 
     private void add(Path path) throws IOException {
         Path absolute = path.toAbsolutePath().normalize();

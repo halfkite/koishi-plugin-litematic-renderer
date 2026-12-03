@@ -30,6 +30,7 @@ import java.util.zip.ZipInputStream;
 final class RuntimeInstaller {
     static final String MINECRAFT_VERSION = "26.3";
     static final String FABRIC_LOADER_VERSION = "0.19.5";
+    static final String LAUNCH_SPEC_FILE = "launch-spec.json";
     /**
      * Bump this whenever the Fabric launch/class-loader setup changes. Fabric's
      * processed nested-mod output is not compatible across those changes even
@@ -116,9 +117,124 @@ final class RuntimeInstaller {
         List<String> gameArguments = resolveGameArguments(version);
         List<String> fabricJvmArguments = resolveArguments(fabric.getAsJsonObject("arguments"), "jvm");
         String assetId = assetIndex.get("id").getAsString();
+        LaunchSpec resolved = new LaunchSpec(fabric.get("mainClass").getAsString(), classpath, natives, fabricJvmArguments, gameArguments, assetId);
+        saveCachedLaunchSpec(resolved);
         finishInstall();
-        return new LaunchSpec(fabric.get("mainClass").getAsString(), classpath, natives, fabricJvmArguments, gameArguments, assetId);
+        return resolved;
     }
+
+    /** 优先复用本地缓存的 LaunchSpec 离线秒启，缺少文件或配置变化时回退完整安装/校验。 */
+    LaunchSpec resolveFastOrInstall() throws Exception {
+        LaunchSpec cached = loadCachedLaunchSpec();
+        if (cached != null) {
+            beginInstall();
+            try {
+                Path runtimeJar = gameDirectory.resolve("mods/litematic-gpu-runtime.jar");
+                copyResource("/renderer/litematic-gpu-runtime.jar", runtimeJar);
+                if (hasAllUpstreamMods() && hasVerifiedLocalLaunchFiles(cached)) {
+                    ensureFabricCacheCurrent(gameDirectory, runtimeJar, log);
+                    log.accept("使用本地已安装运行时（离线秒启）");
+                    finishInstall();
+                    return cached;
+                }
+            } catch (Throwable error) {
+                log.accept("快速启动检查未通过，回退完整运行时校验：" + error.getMessage());
+            }
+        }
+        return install();
+    }
+
+    void invalidateLaunchSpecCache() {
+        try {
+            Files.deleteIfExists(runtimeRoot.resolve(LAUNCH_SPEC_FILE));
+        } catch (IOException ignored) { }
+    }
+
+    private boolean hasAllUpstreamMods() {
+        Path modsDir = gameDirectory.resolve("mods");
+        for (ModVersion mod : UPSTREAM_MODS) {
+            Path file = modsDir.resolve(mod.filename());
+            try {
+                if (!Files.isRegularFile(file) || Files.size(file) == 0) return false;
+            } catch (IOException ignored) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private boolean hasVerifiedLocalLaunchFiles(LaunchSpec spec) {
+        if (spec.mainClass() == null || spec.mainClass().isBlank()) return false;
+        if (spec.classpath() == null || spec.classpath().isEmpty() || spec.natives() == null) return false;
+        if (!Files.isDirectory(spec.natives())) return false;
+        Path assetIndexFile = runtimeRoot.resolve("assets/indexes").resolve(spec.assetIndex() + ".json");
+        if (!Files.isRegularFile(assetIndexFile)) return false;
+        Path expectedClientJar = runtimeRoot.resolve("versions").resolve(MINECRAFT_VERSION).resolve(MINECRAFT_VERSION + ".jar");
+        String configuredClient = config == null || config.localMinecraftClientPath == null ? "" : config.localMinecraftClientPath.trim();
+        if (!configuredClient.isBlank()) {
+            Path source = Path.of(configuredClient).toAbsolutePath().normalize();
+            try {
+                if (!Files.isRegularFile(source) || !Files.isRegularFile(expectedClientJar)
+                        || !sameFileContent(source, expectedClientJar)) {
+                    return false;
+                }
+            } catch (IOException ignored) {
+                return false;
+            }
+        }
+        for (Path entry : spec.classpath()) {
+            if (!Files.isRegularFile(entry)) return false;
+        }
+        return true;
+    }
+
+    private void saveCachedLaunchSpec(LaunchSpec spec) {
+        try {
+            Files.createDirectories(runtimeRoot);
+            CachedLaunchSpec cached = new CachedLaunchSpec(
+                    MINECRAFT_VERSION,
+                    FABRIC_LOADER_VERSION,
+                    spec.mainClass(),
+                    spec.classpath().stream().map(Path::toString).toList(),
+                    spec.natives().toString(),
+                    spec.jvmArguments(),
+                    spec.gameArguments(),
+                    spec.assetIndex()
+            );
+            Path target = runtimeRoot.resolve(LAUNCH_SPEC_FILE);
+            Path tmp = target.resolveSibling(LAUNCH_SPEC_FILE + ".tmp");
+            Files.writeString(tmp, Protocol.GSON.toJson(cached));
+            Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
+        } catch (IOException ignored) { }
+    }
+
+    private LaunchSpec loadCachedLaunchSpec() {
+        Path file = runtimeRoot.resolve(LAUNCH_SPEC_FILE);
+        if (!Files.isRegularFile(file)) return null;
+        try {
+            CachedLaunchSpec cached = Protocol.GSON.fromJson(Files.readString(file), CachedLaunchSpec.class);
+            if (cached == null || !MINECRAFT_VERSION.equals(cached.minecraftVersion())
+                    || !FABRIC_LOADER_VERSION.equals(cached.fabricLoaderVersion())
+                    || cached.classpath() == null || cached.natives() == null || cached.assetIndex() == null) {
+                return null;
+            }
+            List<Path> cp = cached.classpath().stream().map(Path::of).map(RuntimeInstaller::normalizeClasspathEntry).toList();
+            return new LaunchSpec(
+                    cached.mainClass(),
+                    cp,
+                    Path.of(cached.natives()).toAbsolutePath().normalize(),
+                    cached.jvmArguments() == null ? List.of() : cached.jvmArguments(),
+                    cached.gameArguments() == null ? List.of() : cached.gameArguments(),
+                    cached.assetIndex()
+            );
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private record CachedLaunchSpec(String minecraftVersion, String fabricLoaderVersion, String mainClass,
+                                    List<String> classpath, String natives, List<String> jvmArguments,
+                                    List<String> gameArguments, String assetIndex) {}
 
     private void beginInstall() {
         totalBytes.set(0); completedBytes.set(0); totalFiles.set(0); completedFiles.set(0);
@@ -421,6 +537,8 @@ final class RuntimeInstaller {
     }
 
     private static void extractNatives(Path archive, Path directory) throws IOException {
+        Path marker = directory.resolve(".extracted-" + archive.getFileName() + "-" + Files.size(archive));
+        if (Files.isRegularFile(marker)) return;
         try (ZipInputStream zip = new ZipInputStream(Files.newInputStream(archive))) {
             for (var entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry()) {
                 if (entry.isDirectory() || entry.getName().startsWith("META-INF/")) continue;
@@ -430,6 +548,8 @@ final class RuntimeInstaller {
                 Files.copy(zip, target, StandardCopyOption.REPLACE_EXISTING);
             }
         }
+        Files.createDirectories(directory);
+        Files.writeString(marker, "ok");
     }
 
     private static List<String> resolveGameArguments(JsonObject version) {

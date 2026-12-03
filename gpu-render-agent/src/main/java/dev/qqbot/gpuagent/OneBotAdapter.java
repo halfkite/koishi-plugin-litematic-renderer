@@ -248,15 +248,37 @@ final class OneBotAdapter implements BotAdapter, WebSocket.Listener, OneBotWebSo
 
     @Override public List<String> sendResultTracked(BotMessage message, RenderModels.Result result, String metadata,
                                                      Path metadataImage) {
-        String id;
-        if ("forward".equalsIgnoreCase(profile.sendMode)) {
-            try { id = sendForward(message, result, metadata, metadataImage); }
-            catch (Throwable error) {
-                log.accept("OneBot 合并转发失败，改用联合消息：" + error.getMessage());
-                id = sendCombined(message, result, metadata, metadataImage);
+        Path compressedTemp = null;
+        try {
+            Path effectiveMetadataImage = metadataImage;
+            if (metadataImage != null && profile.shouldCompressOversizedCollage()
+                    && Files.isRegularFile(metadataImage)
+                    && Files.size(metadataImage) > ImageCollageCompressor.OFFICIAL_QQ_TARGET_BYTES) {
+                byte[] original = Files.readAllBytes(metadataImage);
+                ImageCollageCompressor.CompressedImage compressed = ImageCollageCompressor.compressForQq(
+                        original, ImageCollageCompressor.OFFICIAL_QQ_TARGET_BYTES);
+                compressedTemp = Files.createTempFile(metadataImage.getParent(), "onebot-compressed-", "." + compressed.format());
+                Files.write(compressedTemp, compressed.bytes());
+                effectiveMetadataImage = compressedTemp;
+                log.accept("OneBot［" + profile.name + "］拼图大于 9.8MB，已压缩至 "
+                        + String.format(java.util.Locale.ROOT, "%.2f MB", compressed.bytes().length / (1024.0 * 1024.0)));
             }
-        } else id = sendCombined(message, result, metadata, metadataImage);
-        return id == null || id.isBlank() ? List.of() : List.of(id);
+            String id;
+            if ("forward".equalsIgnoreCase(profile.sendMode)) {
+                try { id = sendForward(message, result, metadata, effectiveMetadataImage); }
+                catch (Throwable error) {
+                    log.accept("OneBot 合并转发失败，改用联合消息：" + error.getMessage());
+                    id = sendCombined(message, result, metadata, effectiveMetadataImage);
+                }
+            } else id = sendCombined(message, result, metadata, effectiveMetadataImage);
+            return id == null || id.isBlank() ? List.of() : List.of(id);
+        } catch (IOException error) {
+            throw new IllegalStateException("OneBot 压缩拼图失败", error);
+        } finally {
+            if (compressedTemp != null) {
+                try { Files.deleteIfExists(compressedTemp); } catch (IOException ignored) {}
+            }
+        }
     }
 
     @Override public void sendProjection(BotMessage message, RenderModels.Result result, String metadata, Path projection) {

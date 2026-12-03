@@ -395,19 +395,26 @@ final class OfficialQqAdapter implements BotAdapter, WebSocket.Listener {
             String imageSendLayout = AgentConfig.effectiveOfficialImageSendLayout(
                     globalImageSendLayout, profile.imageSendLayout);
             boolean mergeImages = !AgentConfig.separateImageSend(imageSendLayout);
-            log.accept("官方 QQ［" + profile.name + "］渲染图发送模式：" + imageSendLayout + "，拼接=" + mergeImages);
+            boolean compressOversizedCollage = profile.shouldCompressOversizedCollage();
+            log.accept("官方 QQ［" + profile.name + "］渲染图发送模式：" + imageSendLayout + "，拼接=" + mergeImages
+                    + "，>9.8MB自动压缩=" + compressOversizedCollage);
             if (metadataImage != null) {
                 if (!Files.isRegularFile(metadataImage)) throw new IOException("投影信息拼图不存在");
-                payloads.add(Files.readAllBytes(metadataImage));
+                payloads.add(prepareCollagePayload(
+                        Files.readAllBytes(metadataImage), compressOversizedCollage, log, "官方 QQ［" + profile.name + "］"));
             } else {
                 if (mergeImages && result.images().size() > 1) {
                     var view = new RenderModels.View("overview", "投影结果", 0, 0, 1.0, true,
                             result.images().getFirst().width(), result.images().getFirst().height(), "#000000", false, 1);
                     CloudConnection.MergedPng merged = CloudConnection.mergeImages(result.images(), view, imageSendLayout);
-                    if (merged != null && merged.bytes().length <= CloudConnection.MAX_MERGED_IMAGE_BYTES) {
-                        payloads.add(merged.bytes());
-                    } else if (merged != null) {
-                        log.accept("官方 QQ［" + profile.name + "］合并图超过 10MB，改为逐张发送");
+                    if (merged != null) {
+                        byte[] mergedBytes = prepareCollagePayload(
+                                merged.bytes(), compressOversizedCollage, log, "官方 QQ［" + profile.name + "］");
+                        if (mergedBytes.length <= CloudConnection.MAX_MERGED_IMAGE_BYTES) {
+                            payloads.add(mergedBytes);
+                        } else {
+                            log.accept("官方 QQ［" + profile.name + "］合并图超过 10MB，改为逐张发送");
+                        }
                     }
                 }
                 if (payloads.isEmpty()) for (var image : result.images()) payloads.add(Files.readAllBytes(image.path()));
@@ -484,7 +491,12 @@ final class OfficialQqAdapter implements BotAdapter, WebSocket.Listener {
     @Override public List<String> sendSearchTracked(BotMessage message, ProjectionSearch.SearchPage page, Path contactSheet) {
         try {
             if (contactSheet == null || !Files.isRegularFile(contactSheet)) throw new IOException("投影搜索结果图片不存在");
-            JsonObject fileInfo = uploadMedia(message, Files.readAllBytes(contactSheet), 1);
+            byte[] sheetBytes = prepareCollagePayload(
+                    Files.readAllBytes(contactSheet),
+                    profile.shouldCompressOversizedCollage(),
+                    log,
+                    "官方 QQ［" + profile.name + "］搜索拼图");
+            JsonObject fileInfo = uploadMedia(message, sheetBytes, 1);
             JsonObject body = new JsonObject();
             body.addProperty("content", "");
             body.addProperty("msg_type", 7);
@@ -492,6 +504,24 @@ final class OfficialQqAdapter implements BotAdapter, WebSocket.Listener {
             addPassiveReply(body, message);
             return responseMessageAliases(postMessage(message, body));
         } catch (Throwable error) { throw sendFailure(error); }
+    }
+
+    static byte[] prepareCollagePayload(byte[] rawBytes, boolean compressOversized, Consumer<String> log, String label)
+            throws IOException {
+        if (rawBytes == null || !compressOversized || rawBytes.length <= ImageCollageCompressor.OFFICIAL_QQ_TARGET_BYTES) {
+            return rawBytes;
+        }
+        ImageCollageCompressor.CompressedImage compressed = ImageCollageCompressor.compressForQq(
+                rawBytes, ImageCollageCompressor.OFFICIAL_QQ_TARGET_BYTES);
+        if (log != null) {
+            log.accept(label + "拼图大于 9.8MB（" + formatMb(rawBytes.length) + " MB），已自动压缩至 "
+                    + formatMb(compressed.bytes().length) + " MB（" + compressed.format().toUpperCase() + "）");
+        }
+        return compressed.bytes();
+    }
+
+    private static String formatMb(int bytes) {
+        return String.format(java.util.Locale.ROOT, "%.2f", bytes / (1024.0 * 1024.0));
     }
 
     @Override public void sendImage(BotMessage message, Path image) {

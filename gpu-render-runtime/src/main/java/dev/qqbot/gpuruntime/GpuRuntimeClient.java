@@ -3,6 +3,7 @@ package dev.qqbot.gpuruntime;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonObject;
+import com.yiyihehe.quickcraft.litematica.BlockHighlightSupport;
 import com.yiyihehe.quickcraft.litematica.QuickLitematicaPreview3D;
 import fi.dy.masa.litematica.schematic.LitematicaSchematic;
 import fi.dy.masa.litematica.util.WorldUtils;
@@ -85,6 +86,7 @@ public final class GpuRuntimeClient implements ClientModInitializer {
     private ScheduledExecutorService tickExecutor;
     private int scanCooldown;
     private int statusCooldown;
+    private int idleTicks;
     private String gpu = "unknown";
     private int maxTextureSize;
 
@@ -135,15 +137,31 @@ public final class GpuRuntimeClient implements ClientModInitializer {
             applyWorldDefaults(client);
             if (!initialResourcesReady && client.isGameLoadFinished()) {
                 initialResourcesReady = true;
-                LOGGER.info("Minecraft initial resources ready; GPU render queue is accepting jobs");
+                LOGGER.info("Minecraft initial resources ready; pre-opening void render world");
+                if (client.level == null) {
+                    openRenderWorld(client);
+                }
+                writeStatus(client);
             }
-            if (--statusCooldown <= 0) { statusCooldown = 20; writeStatus(client); }
+            boolean worldReadyNow = false;
+            if (client.level != null) {
+                boolean wasSynced = registryWorld == client.level;
+                if (!synchronizeLitematicaRegistries(client.level)) {
+                    if (--statusCooldown <= 0) { statusCooldown = 20; writeStatus(client); }
+                    return;
+                }
+                worldReadyNow = !wasSynced;
+            }
+            if (worldReadyNow || --statusCooldown <= 0) { statusCooldown = 20; writeStatus(client); }
             if (!initialResourcesReady) return;
-            if (client.level != null && !synchronizeLitematicaRegistries(client.level)) return;
-            if (active != null) { advanceActive(); return; }
-            if (mapArtBusy) return;
+            if (active != null) { idleTicks = 0; advanceActive(); return; }
+            if (mapArtBusy || versionConversionBusy) { idleTicks = 0; return; }
+            if (handleShutdownFlag(client)) return;
+            if (++idleTicks == 100) {
+                QuickLitematicaPreview3D.releaseIdleGpuCaches();
+            }
             if (--scanCooldown > 0) return;
-            scanCooldown = 10;
+            scanCooldown = 1;
             Path versionJob = nextVersionJob();
             if (versionJob != null) {
                 if (client.level == null) { openRenderWorld(client); return; }
@@ -153,9 +171,20 @@ public final class GpuRuntimeClient implements ClientModInitializer {
             }
             Path queued = nextJob();
             if (queued == null) return;
+            idleTicks = 0;
             if (client.level == null) { openRenderWorld(client); return; }
             startJob(queued);
         } catch (Throwable error) { failActive(error); }
+    }
+
+    private boolean handleShutdownFlag(Minecraft client) {
+        Path flag = root.resolve("shutdown.flag");
+        if (!Files.exists(flag)) return false;
+        try { Files.deleteIfExists(flag); } catch (IOException ignored) {}
+        LOGGER.info("Graceful shutdown requested; releasing GPU caches and stopping Minecraft");
+        QuickLitematicaPreview3D.releaseIdleGpuCaches();
+        client.stop();
+        return true;
     }
 
     private boolean synchronizeLitematicaRegistries(ClientLevel level) {
@@ -264,8 +293,37 @@ public final class GpuRuntimeClient implements ClientModInitializer {
             });
             return;
         }
-        active = new ActiveJob(request, claimed, output, QuickLitematicaPreview3D.createHeadlessPreview(input), System.nanoTime());
+        QuickLitematicaPreview3D.HeadlessPreview preview;
+        float hlThickness = request.blockHighlightThickness == null
+                ? BlockHighlightSupport.DEFAULT_THICKNESS
+                : request.blockHighlightThickness;
+        float hlSpread = request.blockHighlightSpread == null
+                ? BlockHighlightSupport.DEFAULT_SPREAD
+                : request.blockHighlightSpread;
+        if ("all".equalsIgnoreCase(request.blockHighlightMode)) {
+            int allColor = request.blockHighlightColor == null
+                    ? 0xFFFFFFFF
+                    : (0xFF000000 | (request.blockHighlightColor & 0xFFFFFF));
+            preview = QuickLitematicaPreview3D.createHeadlessPreview(input, allColor, List.of(), hlThickness, hlSpread);
+        } else if ("rules".equalsIgnoreCase(request.blockHighlightMode)
+                || (request.blockHighlightMode == null && request.blockHighlights != null && !request.blockHighlights.isEmpty())) {
+            preview = QuickLitematicaPreview3D.createHeadlessPreview(input, 0, toHighlightRules(request.blockHighlights), hlThickness, hlSpread);
+        } else {
+            preview = QuickLitematicaPreview3D.createHeadlessPreview(input);
+        }
+        active = new ActiveJob(request, claimed, output, preview, System.nanoTime());
         event("accepted", request.id, 0.0, "building-mesh");
+    }
+
+    private static List<BlockHighlightSupport.Rule> toHighlightRules(List<HighlightRule> raw) {
+        if (raw == null || raw.isEmpty()) return List.of();
+        List<BlockHighlightSupport.Rule> rules = new ArrayList<>(raw.size());
+        for (HighlightRule entry : raw) {
+            if (entry == null || entry.pattern == null || entry.pattern.isBlank()) continue;
+            BlockHighlightSupport.Rule normalized = new BlockHighlightSupport.Rule(entry.pattern, entry.color);
+            if (!normalized.pattern().isEmpty()) rules.add(normalized);
+        }
+        return rules;
     }
 
     private void processVersionJob(Path queued) {
@@ -334,21 +392,19 @@ public final class GpuRuntimeClient implements ClientModInitializer {
         try {
             int captureWidth = Math.multiplyExact(view.width, view.supersampling);
             int captureHeight = Math.multiplyExact(view.height, view.supersampling);
-            Path raw = job.output.resolve(view.id + ".raw.png");
+            Path target = job.output.resolve(view.id + ".png");
             job.exporting = true;
             event("progress", job.request.id, (double) job.viewIndex / job.request.views.size(), "rendering-" + view.id);
-            job.preview.export(raw, captureWidth, captureHeight, background(view), view.yaw, view.pitch,
+            job.preview.export(target, captureWidth, captureHeight, view.width, view.height, background(view), view.yaw, view.pitch,
                     value(view.zoom, 1.0), view.autoFill == null || view.autoFill, effectiveBrightness(view),
-                    error -> finishView(job, view, raw, error));
+                    error -> finishView(job, view, target, error));
         } catch (Throwable error) { failActive(error); }
     }
 
-    private void finishView(ActiveJob job, View view, Path raw, Throwable error) {
+    private void finishView(ActiveJob job, View view, Path output, Throwable error) {
         try {
             if (error != null) throw error;
-            Path output = job.output.resolve(view.id + ".png");
-            if (view.supersampling == 1) Files.move(raw, output, StandardCopyOption.REPLACE_EXISTING);
-            else resize(raw, output, view.width, view.height);
+            if (!Files.isRegularFile(output)) throw new IOException("Missing exported image: " + output.getFileName());
             job.images.add(new ResultImage(view.id, view.id + ".png", view.width, view.height, output.toAbsolutePath().toString()));
             job.viewIndex++;
         } catch (Throwable failure) {
@@ -359,7 +415,7 @@ public final class GpuRuntimeClient implements ClientModInitializer {
                 job.error = failure;
             }
         }
-        finally { job.exporting = false; try { Files.deleteIfExists(raw); } catch (IOException ignored) {} }
+        finally { job.exporting = false; }
     }
 
     private void completeActive() {
@@ -444,7 +500,7 @@ public final class GpuRuntimeClient implements ClientModInitializer {
             writeAtomic(root.resolve("status.json"), GSON.toJson(new RenderStatus(System.currentTimeMillis(),
                     active == null && !mapArtBusy && !versionConversionBusy && initialResourcesReady,
                     active != null || mapArtBusy || versionConversionBusy, client.level != null,
-                    "0.1.7", "26.3", gpu, maxTextureSize, fingerprint, progress, stage,
+                    "0.1.12", "26.3", gpu, maxTextureSize, fingerprint, progress, stage,
                     clientDefaultsApplied, worldDefaultsApplied, worldDefaultsApplied, RENDER_WORLD,
                     QuickLitematicaPreview3D.nightVisionEnabled(), QuickLitematicaPreview3D.nightVisionLevel())));
         } catch (IOException error) { LOGGER.warn("Unable to write GPU runtime status", error); }
@@ -481,7 +537,11 @@ public final class GpuRuntimeClient implements ClientModInitializer {
         System.out.println("GPU_AGENT_JSON:" + EVENT_GSON.toJson(new RuntimeEvent(type, id, progress, stage)));
     }
 
-    private record RenderJob(String id, String input, String outputDirectory, List<View> views) {}
+    private record HighlightRule(String pattern, int color) {}
+    private record RenderJob(String id, String input, String outputDirectory, List<View> views,
+                             String blockHighlightMode, Integer blockHighlightColor,
+                             List<HighlightRule> blockHighlights,
+                             Float blockHighlightThickness, Float blockHighlightSpread) {}
     private record View(String id, String name, double yaw, double pitch, Double zoom, Boolean autoFill,
                         int width, int height, String background, boolean transparentBackground, int supersampling,
                         Double brightness) {}

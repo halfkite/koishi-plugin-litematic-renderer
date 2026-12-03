@@ -19,6 +19,7 @@ declare module '@koishijs/console' {
 
 export const name = 'litematic-renderer'
 export const inject = { optional: ['puppeteer', 'server', 'console'] }
+export const OFFICIAL_QQ_COLLAGE_MAX_BYTES = Math.floor(9.8 * 1024 * 1024)
 const CACHE_FORMAT_VERSION = 17
 const RESOURCE_PACK_UPLOAD_LIMIT = 256 * 1024 * 1024
 const packageVersion = (require('../package.json') as { version?: unknown }).version
@@ -60,6 +61,7 @@ export interface Config {
   showMetadataGameVersion: boolean
   replyAndMention: boolean
   imageSendLayout: ImageSendLayout
+  compressOversizedCollage: boolean
   projectionSearchResultLimit: number
   sixFaceOverview: boolean
   sixFaceLayout: SixFaceLayout
@@ -172,7 +174,8 @@ export const Config: Schema<Config> = Schema.intersect([
       Schema.const('horizontal').description('横向拼接'),
       Schema.const('vertical').description('竖向拼接'),
       Schema.const('separate').description('不拼接发送'),
-    ]).role('select').default('horizontal').description('多张渲染图的发送方式；不拼接时按原始视角分别发送。拼接图超过 10MB 时自动逐张发送。'),
+    ]).role('select').default('horizontal').description('多张渲染图的发送方式；不拼接时按原始视角分别发送。开启下方自动压缩时拼图超过 9.8MB 会自动压缩至小于 9.8MB；未开启且超过 10MB 时自动逐张发送。'),
+    compressOversizedCollage: Schema.boolean().default(true).description('仅官方 QQ：拼图大于 9.8MB 时自动压缩至小于 9.8MB 发送（使用官方机器人时默认开启）。'),
     projectionSearchResultLimit: Schema.natural().min(1).max(100).default(15).description('搜索投影默认显示数量；按缓存调用次数降序、投影名称升序排列。'),
     sixFaceOverview: Schema.boolean().default(true).description('合并转发时生成并附加上、下、东、南、西、北六面正交合成图。'),
     sixFaceLayout: Schema.union([
@@ -1714,7 +1717,8 @@ async function fileSha256(path: string) {
 
 export function createGpuRenderRequest(filename: string, config: Pick<Config,
   'outputSize' | 'background' | 'transparentBackground'
-  | 'isometricRotation' | 'isometricSlant' | 'isometricFill' | 'imageSendLayout'>,
+  | 'isometricRotation' | 'isometricSlant' | 'isometricFill' | 'imageSendLayout'>
+  & Partial<Pick<Config, 'qqBotType' | 'compressOversizedCollage'>>,
   source?: { group?: string, user?: string }, renderConfigSha256?: string): GpuRenderRequest {
   const size = effectiveRenderResolution(config)
   const view = (id: string, name: string, yaw: number): RenderView => ({
@@ -1743,6 +1747,7 @@ export function createGpuRenderRequest(filename: string, config: Pick<Config,
     pluginVersion: PLUGIN_VERSION,
     renderConfigSha256,
     imageSendLayout: normalizeImageSendLayout(config.imageSendLayout),
+    compressOversizedCollage: config.qqBotType === 'official' ? (config.compressOversizedCollage ?? true) : false,
   }
 }
 
@@ -1873,12 +1878,13 @@ export interface ResolvedSendOptions {
   sendMode: SendMode
   replyAndMention: boolean
   imageSendLayout: ImageSendLayout
+  compressOversizedCollage?: boolean
   showViewTitles: boolean
   sixFaceOverview: boolean
 }
 
 type SendConfig = Pick<Config, 'sendAsForward' | 'replyAndMention' | 'groupSendOptions'>
-  & Partial<Pick<Config, 'qqBotType' | 'showViewTitles' | 'imageSendLayout' | 'sixFaceOverview'>>
+  & Partial<Pick<Config, 'qqBotType' | 'showViewTitles' | 'imageSendLayout' | 'compressOversizedCollage' | 'sixFaceOverview'>>
 
 export function resolveSendOptions(config: SendConfig, groupId?: string): ResolvedSendOptions {
   const override = groupId
@@ -1896,13 +1902,15 @@ export function resolveSendOptions(config: SendConfig, groupId?: string): Resolv
     sendMode,
     replyAndMention,
     imageSendLayout: normalizeImageSendLayout(config.imageSendLayout),
+    compressOversizedCollage: qqBotType === 'official' ? (config.compressOversizedCollage ?? true) : false,
     showViewTitles: config.showViewTitles ?? false,
     sixFaceOverview: (qqBotType === 'official' || sendMode === 'forward') && (config.sixFaceOverview ?? true),
   }
 }
 
 export async function sendImages(session: Session, images: ImageResult[], metadata: string, options: ResolvedSendOptions,
-  projectionName = 'schematic', warn?: (message: string) => void) {
+  projectionName = 'schematic', warn?: (message: string) => void,
+  collageByteLimit = OFFICIAL_QQ_COLLAGE_MAX_BYTES) {
   const imageSendLayout = normalizeImageSendLayout(options.imageSendLayout)
   const messages = images.map(({ title, path }) => h('message', { userId: session.selfId, nickname: '投影渲染' }, [
     ...(options.showViewTitles ? [h('text', { content: title })] : []), h.image(path),
@@ -1917,7 +1925,8 @@ export async function sendImages(session: Session, images: ImageResult[], metada
     : `${projectionName} 已渲染成功`
   if (options.qqBotType === 'official') {
     if (imageSendLayout === 'horizontal' || imageSendLayout === 'vertical') {
-      const overviewPath = await composeQqOverview(images, imageSendLayout)
+      const compressOversized = options.compressOversizedCollage ?? true
+      const overviewPath = await composeQqOverview(images, imageSendLayout, compressOversized ? collageByteLimit : undefined)
       const overviewSize = (await fs.stat(overviewPath)).size
       if (overviewSize <= 10 * 1024 * 1024) {
         const message = [
@@ -1954,7 +1963,11 @@ export async function sendImages(session: Session, images: ImageResult[], metada
   await session.send([...reply, ...combined, h('text', { content: footer })])
 }
 
-export async function composeQqOverview(images: ImageResult[], layout: 'horizontal' | 'vertical' = 'horizontal') {
+export async function composeQqOverview(
+  images: ImageResult[],
+  layout: 'horizontal' | 'vertical' = 'horizontal',
+  compressMaxBytes?: number,
+) {
   if (!images.length) throw new Error('没有可合并的渲染图片')
   const sources = await Promise.all(images.map(async image => PNG.sync.read(await fs.readFile(resolve(image.path)))))
   const gap = Math.max(4, Math.round(Math.max(...sources.map(image => Math.max(image.width, image.height))) * 0.01))
@@ -1983,9 +1996,54 @@ export async function composeQqOverview(images: ImageResult[], layout: 'horizont
   }
   const output = new PNG({ width: canvasWidth, height: canvasHeight })
   for (const placement of placements) drawScaledPng(output, placement)
+  let bytes = PNG.sync.write(output)
+  if (typeof compressMaxBytes === 'number' && compressMaxBytes > 0 && bytes.length >= compressMaxBytes) {
+    bytes = compressPngToLimit(output, compressMaxBytes, bytes)
+  }
   const outputPath = resolve(dirname(images[0].path), 'qq-overview.png')
-  await fs.writeFile(outputPath, PNG.sync.write(output))
+  await fs.writeFile(outputPath, bytes)
   return outputPath
+}
+
+function isOpaquePng(image: PNG): boolean {
+  for (let offset = 3; offset < image.data.length; offset += 4) {
+    if (image.data[offset] < 255) return false
+  }
+  return true
+}
+
+function encodePngMax(image: PNG): Buffer {
+  const opaque = isOpaquePng(image)
+  return PNG.sync.write(image, {
+    colorType: opaque ? 2 : 6,
+    inputHasAlpha: true,
+    deflateLevel: 9,
+    filterType: 4,
+  })
+}
+
+export function compressPngToLimit(image: PNG, maxBytes: number, initialBuffer?: Buffer): Buffer {
+  if (maxBytes <= 0 || (initialBuffer && initialBuffer.length < maxBytes)) {
+    return initialBuffer ?? PNG.sync.write(image)
+  }
+  let best = encodePngMax(image)
+  if (best.length < maxBytes) return best
+  let current = image
+  for (let step = 0; step < 10; step++) {
+    const ratio = Math.sqrt((maxBytes * 0.94) / Math.max(1, best.length))
+    const factor = Math.max(0.45, Math.min(0.90, ratio))
+    const nextWidth = Math.max(64, Math.round(current.width * factor))
+    const nextHeight = Math.max(64, Math.round(current.height * factor))
+    if (nextWidth === current.width && nextHeight === current.height) break
+    const resized = new PNG({ width: nextWidth, height: nextHeight })
+    drawScaledPng(resized, { image: current, x: 0, y: 0, width: nextWidth, height: nextHeight })
+    current = resized
+    const candidate = encodePngMax(current)
+    if (candidate.length < best.length) best = candidate
+    if (candidate.length < maxBytes) return candidate
+    if (nextWidth <= 64 && nextHeight <= 64) break
+  }
+  return best
 }
 
 function drawScaledPng(target: PNG, placement: { image: PNG, x: number, y: number, width: number, height: number }) {

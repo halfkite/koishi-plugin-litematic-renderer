@@ -7,15 +7,19 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.security.MessageDigest;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -26,6 +30,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  */
 final class RuntimeManager implements AutoCloseable {
     private static final long STATUS_MAX_AGE_MILLIS = 5_000L;
+    private final Path applicationRoot;
     private final Path root;
     private final AgentConfig config;
     private final RuntimeInstaller installer;
@@ -38,6 +43,9 @@ final class RuntimeManager implements AutoCloseable {
         volatile Process process;
         volatile boolean wasRunningForPacks;
         volatile java.util.concurrent.atomic.AtomicBoolean expectedExit;
+        volatile Path usedAotFile;
+        volatile Path trainingAotTmp;
+        volatile Path trainingAotTarget;
         final AtomicInteger completedRenderTasks = new AtomicInteger();
 
         Slot(int index) {
@@ -47,6 +55,7 @@ final class RuntimeManager implements AutoCloseable {
     }
 
     RuntimeManager(Path applicationRoot, AgentConfig config) {
+        this.applicationRoot = applicationRoot;
         this.root = applicationRoot.resolve("runtime");
         this.config = config;
         this.installer = new RuntimeInstaller(root, config);
@@ -66,13 +75,20 @@ final class RuntimeManager implements AutoCloseable {
 
     Path slotBridgeDirectory(int slot) { return slots.get(slot).gameDirectory.resolve("gpu-render-runtime"); }
 
-    /** 只下载/校验 Minecraft 运行时文件，不启动进程；供软件预览等不需要 GPU 渲染端的功能使用。 */
+    /** 准备内置原版资源包（纯 Java 平滑光照引擎使用）。 */
+    synchronized Path vanillaBasePack() throws Exception {
+        return VanillaResourceStore.resolveBasePack(applicationRoot, config);
+    }
+
+    /** 安装/校验 Minecraft 26.3 客户端运行时。 */
     synchronized Path ensureInstalled() throws Exception {
-        installer.install();
+        installer.resolveFastOrInstall();
         return minecraftClientJar();
     }
 
-    Path minecraftClientJar() { return root.resolve("versions").resolve(RuntimeInstaller.MINECRAFT_VERSION).resolve(RuntimeInstaller.MINECRAFT_VERSION + ".jar"); }
+    Path minecraftClientJar() {
+        return root.resolve("versions").resolve(RuntimeInstaller.MINECRAFT_VERSION).resolve(RuntimeInstaller.MINECRAFT_VERSION + ".jar");
+    }
 
     boolean isAlive() {
         for (Slot slot : slots) if (isAlive(slot.index)) return true;
@@ -144,11 +160,17 @@ final class RuntimeManager implements AutoCloseable {
 
     RuntimeInstaller.InstallProgress installProgress() { return installer.progress(); }
 
-    /** 停止现有客户端后导入并校验本地 Minecraft 客户端，供桌面/Web 管理入口使用。 */
+    /** 停止现有客户端后导入并校验本地 Minecraft 客户端（同时更新独立引擎资源）。 */
     synchronized Path importLocalClient(Path source) throws Exception {
-        if (source == null) throw new IllegalArgumentException("本地客户端路径不能为空");
-        config.localMinecraftClientPath = source.toAbsolutePath().normalize().toString();
+        if (source == null) throw new IllegalArgumentException("材质包或客户端路径不能为空");
+        Path normalized = source.toAbsolutePath().normalize();
+        try {
+            VanillaResourceStore.importCustomBasePack(applicationRoot, normalized);
+        } catch (IOException ignored) {
+        }
+        config.localMinecraftClientPath = normalized.toString();
         stop();
+        installer.invalidateLaunchSpecCache();
         installer.install();
         return minecraftClientJar();
     }
@@ -158,112 +180,80 @@ final class RuntimeManager implements AutoCloseable {
     synchronized void ensureRunning(int slotIndex, Duration timeout) throws Exception {
         Slot slot = slots.get(slotIndex);
         if (isAlive(slotIndex)) return;
-        start(slot);
-        long deadline = System.nanoTime() + timeout.toNanos();
-        Path statusPath = slot.gameDirectory.resolve("gpu-render-runtime/status.json");
-        while (System.nanoTime() < deadline) {
-            if (!isAlive(slotIndex)) throw new IOException("Minecraft GPU 运行时启动后意外退出");
-            try {
-                RenderModels.RuntimeStatus status = Protocol.GSON.fromJson(Files.readString(statusPath), RenderModels.RuntimeStatus.class);
-                if (status != null && status.ready() && System.currentTimeMillis() - status.timestamp() < 5_000) return;
-            } catch (IOException | RuntimeException ignored) {}
-            Thread.sleep(250);
+        boolean allowAot = config.aotCacheEnabled;
+        for (int attempt = 0; attempt < 2; attempt++) {
+            start(slot, allowAot);
+            long deadline = System.nanoTime() + timeout.toNanos();
+            Path statusPath = slot.gameDirectory.resolve("gpu-render-runtime/status.json");
+            boolean exitedUnexpectedly = false;
+            while (System.nanoTime() < deadline) {
+                if (!isAlive(slotIndex)) {
+                    exitedUnexpectedly = true;
+                    break;
+                }
+                try {
+                    RenderModels.RuntimeStatus status = Protocol.GSON.fromJson(Files.readString(statusPath), RenderModels.RuntimeStatus.class);
+                    if (status != null && status.ready() && System.currentTimeMillis() - status.timestamp() < 5_000) return;
+                } catch (IOException | RuntimeException ignored) {}
+                Thread.sleep(50);
+            }
+            if (exitedUnexpectedly && attempt == 0 && slot.usedAotFile != null) {
+                try { Files.deleteIfExists(slot.usedAotFile); } catch (IOException ignored) {}
+                slot.usedAotFile = null;
+                allowAot = false;
+                log.accept("Java AOT 缓存兼容回退：已清理旧缓存并重新启动渲染客户端");
+                continue;
+            }
+            if (exitedUnexpectedly) throw new IOException("Minecraft GPU 运行时启动后意外退出");
+            throw new IOException("Minecraft GPU 运行时未在限定时间内就绪");
         }
-        throw new IOException("Minecraft GPU 运行时未在限定时间内就绪");
     }
 
     Path convertProjectionFormat(Path input, int targetVersion, Path output, Duration timeout) throws Exception {
-        if (targetVersion != 6 && targetVersion != 7) throw new IllegalArgumentException("仅支持 Litematic 格式版本 6 或 7");
-        Path source = input.toAbsolutePath().normalize();
-        Path target = output.toAbsolutePath().normalize();
-        if (!Files.isRegularFile(source)) throw new IOException("待转换的投影文件不存在");
-        if (target.getParent() == null || source.equals(target)) throw new IOException("投影转换路径无效");
-        Files.createDirectories(target.getParent());
-        Files.deleteIfExists(target);
-        ensureRunning(0, Duration.ofMinutes(5));
-
-        Path bridge = slotBridgeDirectory(0);
-        Path jobs = bridge.resolve("version-jobs");
-        Path results = bridge.resolve("version-results");
-        Path versionFiles = bridge.resolve("version-files");
-        Files.createDirectories(jobs);
-        Files.createDirectories(results);
-        Files.createDirectories(versionFiles);
-        String id = UUID.randomUUID().toString();
-        Path jobPath = jobs.resolve(id + ".version.json");
-        Path resultPath = results.resolve(id + ".version.result.json");
-        Path runtimeSource = versionFiles.resolve(id + "-source.litematic");
-        Path runtimeTarget = versionFiles.resolve(id + "-converted.litematic");
-        Path temporary = jobPath.resolveSibling(jobPath.getFileName() + ".tmp");
-        try {
-            Files.copy(source, runtimeSource);
-            com.google.gson.JsonObject request = new com.google.gson.JsonObject();
-            request.addProperty("id", id);
-            request.addProperty("input", runtimeSource.toString());
-            request.addProperty("output", runtimeTarget.toString());
-            request.addProperty("targetVersion", targetVersion);
-            Files.writeString(temporary, Protocol.GSON.toJson(request), StandardCharsets.UTF_8);
-            try {
-                Files.move(temporary, jobPath, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
-            } catch (java.nio.file.AtomicMoveNotSupportedException ignored) {
-                Files.move(temporary, jobPath);
-            }
-            long deadline = System.nanoTime() + timeout.toNanos();
-            while (System.nanoTime() < deadline) {
-                if (Files.isRegularFile(resultPath)) {
-                    com.google.gson.JsonObject result = Protocol.GSON.fromJson(
-                            Files.readString(resultPath, StandardCharsets.UTF_8), com.google.gson.JsonObject.class);
-                    if (result == null || !result.has("success")) throw new IOException("运行时返回了无效的投影转换结果");
-                    if (!result.get("success").getAsBoolean()) {
-                        String error = result.has("error") && !result.get("error").isJsonNull()
-                                ? result.get("error").getAsString() : "未知转换错误";
-                        throw new IOException(error);
-                    }
-                    if (!Files.isRegularFile(runtimeTarget) || Files.size(runtimeTarget) == 0)
-                        throw new IOException("运行时报告转换成功，但未生成投影文件");
-                    Files.copy(runtimeTarget, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-                    return target;
-                }
-                if (!isAlive(0)) throw new IOException("Minecraft GPU 运行时在投影转换期间退出");
-                Thread.sleep(250);
-            }
-            throw new IOException("投影格式转换超时");
-        } finally {
-            Files.deleteIfExists(temporary);
-            Files.deleteIfExists(jobPath);
-            Files.deleteIfExists(resultPath);
-            Files.deleteIfExists(runtimeSource);
-            Files.deleteIfExists(runtimeTarget);
-        }
+        return LitematicVersionConverter.convert(input, targetVersion, output);
     }
 
-    private synchronized void start(Slot slot) throws Exception {
+    private synchronized void start(Slot slot, boolean allowAot) throws Exception {
         if (slot.process != null) {
             if (slot.process.isAlive()) return;
             // 客户端崩溃后，Java 的主进程可能已退出但其派生进程仍在；启动新客户端前先清理整棵树。
             stop(slot);
         }
         slot.completedRenderTasks.set(0);
-        RuntimeInstaller.LaunchSpec spec = installer.install();
+        slot.usedAotFile = null;
+        slot.trainingAotTmp = null;
+        slot.trainingAotTarget = null;
+        RuntimeInstaller.LaunchSpec spec = installer.resolveFastOrInstall();
         prepareSlotGameDirectory(slot);
-        if (slot.index == 0 && config.resourcePacks != null && !config.resourcePacks.isEmpty()) {
-            try {
-                new ResourcePackManager(config, this, log).applyTransactional(config.resourcePacks);
-            } catch (Throwable error) {
-                log.accept("资源包自动应用失败（将继续渲染）：" + error.getMessage());
-            }
-        }
+        ResourcePackManager.syncPackFilesToSlot(slot.gameDirectory, config.resourcePacks, log);
+        int maxHeapMb = Math.max(1024, Math.min(16384, config.runtimeMaxHeapMb));
+        Path aotDir = root.resolve("aot");
+        Path aotTarget = aotDir.resolve("mc-" + aotFingerprint(slot.gameDirectory, maxHeapMb, spec) + ".aot");
+        Path aotTmp = aotDir.resolve(aotTarget.getFileName() + ".tmp");
+
         List<String> command = new ArrayList<>();
         command.add(javaExecutable().toString());
-        command.add("-Xms512m");
-        command.add("-Xmx4g");
+        command.add("-Xms256m");
+        command.add("-Xmx" + maxHeapMb + "m");
+        command.add("-XX:+UseG1GC");
+        command.add("-XX:G1PeriodicGCInterval=15000");
+        command.add("-XX:+G1PeriodicGCInvokesConcurrent");
+        command.add("-XX:MaxHeapFreeRatio=25");
+        command.add("-XX:MinHeapFreeRatio=10");
         command.add("-XX:+ExitOnOutOfMemoryError");
-        // C1 compilation of the 26.3 shader pipeline builder crashes HotSpot on
-        // this Java 25 runtime. Keep that one-time pipeline setup interpreted.
-        command.add("-XX:TieredStopAtLevel=1");
+        // Exclude the 26.3 shader pipeline builder from HotSpot compilation cleanly
+        // while keeping C2 JIT enabled for faster DataFixer/Codec/Registry initialization.
         command.add("-XX:CompileCommand=exclude,com/mojang/renderpearl/frontend/shaders/PipelineBuilder.*");
         command.add("--sun-misc-unsafe-memory-access=allow");
         command.add("--enable-native-access=ALL-UNNAMED");
+        if (allowAot && Files.isRegularFile(aotTarget)) {
+            try {
+                if (Files.size(aotTarget) > 0) {
+                    command.add("-XX:AOTCache=" + aotTarget);
+                    slot.usedAotFile = aotTarget;
+                }
+            } catch (IOException ignored) {}
+        }
         command.add("-Djava.library.path=" + spec.natives());
         command.add("-Dgpu.render.agent=true");
         CacheStore meshStore = new CacheStore(root.getParent(), config, log, false);
@@ -286,7 +276,9 @@ final class RuntimeManager implements AutoCloseable {
         command.add("--width"); command.add("1");
         command.add("--height"); command.add("1");
         if (slot.index == 0) writeLaunchDiagnostics(command, spec);
-        Files.deleteIfExists(slot.gameDirectory.resolve("gpu-render-runtime/status.json"));
+        Path bridgeDir = slot.gameDirectory.resolve("gpu-render-runtime");
+        Files.deleteIfExists(bridgeDir.resolve("status.json"));
+        Files.deleteIfExists(bridgeDir.resolve("shutdown.flag"));
         List<String> effectiveCommand = prepareLaunchCommand(command, System.getProperty("os.name", ""), System.getenv());
         ProcessBuilder builder = new ProcessBuilder(effectiveCommand).directory(slot.gameDirectory.toFile()).redirectErrorStream(true);
         configureRenderEnvironment(builder.environment(), System.getProperty("os.name", ""), hasLinuxRenderNode());
@@ -298,17 +290,63 @@ final class RuntimeManager implements AutoCloseable {
         Process child = slot.process;
         var expectedExit = new java.util.concurrent.atomic.AtomicBoolean();
         slot.expectedExit = expectedExit;
+        Path recordedTmp = slot.trainingAotTmp;
+        Path recordedTarget = slot.trainingAotTarget;
+        Path recordedUsedAot = slot.usedAotFile;
         Thread reader = new Thread(() -> readLogs(slot, child), "minecraft-runtime-log-" + slot.index);
         reader.setDaemon(true);
         reader.start();
         child.onExit().thenAccept(process -> {
             int exitCode = process.exitValue();
+            if (exitCode == 0 && recordedTmp != null && recordedTarget != null) {
+                try {
+                    if (Files.isRegularFile(recordedTmp) && Files.size(recordedTmp) > 0) {
+                        Files.move(recordedTmp, recordedTarget, StandardCopyOption.REPLACE_EXISTING);
+                        log.accept("已生成 Java 25 AOT 启动加速缓存：" + recordedTarget.getFileName());
+                    }
+                } catch (IOException ignored) {}
+            } else if (recordedTmp != null) {
+                try { Files.deleteIfExists(recordedTmp); } catch (IOException ignored) {}
+            }
+            if (exitCode != 0 && recordedUsedAot != null && !expectedExit.get()) {
+                try { Files.deleteIfExists(recordedUsedAot); } catch (IOException ignored) {}
+            }
             if (exitCode != 0 && !expectedExit.get()) {
                 CrashLogger.runtimeExit(root, slot.index, exitCode);
                 log.accept("Minecraft 26.3 渲染运行时异常退出（客户端 " + (slot.index + 1) + "，退出码 " + exitCode + "）");
             }
         });
-        log.accept("Minecraft 26.3 渲染运行时已启动（隐藏窗口，客户端 " + (slot.index + 1) + "/" + slots.size() + "）");
+        String aotStatus = slot.usedAotFile != null ? "，AOT 加速" : "";
+        log.accept("Minecraft 26.3 渲染运行时已启动（隐藏窗口，G1GC，" + (slot.index + 1) + "/" + slots.size() + aotStatus + "）");
+    }
+
+    private static String aotFingerprint(Path gameDirectory, int maxHeapMb, RuntimeInstaller.LaunchSpec spec) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            updateDigest(digest, Runtime.version().toString());
+            updateDigest(digest, RuntimeInstaller.MINECRAFT_VERSION + ":" + RuntimeInstaller.FABRIC_LOADER_VERSION);
+            updateDigest(digest, Integer.toString(maxHeapMb));
+            for (Path entry : spec.classpath()) {
+                updateDigest(digest, entry.getFileName().toString() + ":" + (Files.isRegularFile(entry) ? Files.size(entry) : 0));
+            }
+            Path modsDir = gameDirectory.resolve("mods");
+            if (Files.isDirectory(modsDir)) {
+                try (var files = Files.list(modsDir)) {
+                    for (Path mod : files.filter(p -> p.getFileName().toString().endsWith(".jar"))
+                            .sorted(java.util.Comparator.comparing(p -> p.getFileName().toString())).toList()) {
+                        updateDigest(digest, mod.getFileName().toString() + ":" + Files.size(mod) + ":" + Files.getLastModifiedTime(mod).toMillis());
+                    }
+                }
+            }
+            return HexFormat.of().formatHex(digest.digest()).substring(0, 16);
+        } catch (Exception error) {
+            return "default";
+        }
+    }
+
+    private static void updateDigest(MessageDigest digest, String value) {
+        digest.update(value.getBytes(StandardCharsets.UTF_8));
+        digest.update((byte) 0);
     }
 
     /** Prepare independent mods; the mesh-cache property supplies a shared path on every platform. */
@@ -419,11 +457,14 @@ final class RuntimeManager implements AutoCloseable {
         return wrapped;
     }
 
-    /** Linux 无硬件 GPU 渲染节点时默认允许软件 OpenGL（llvmpipe），尊重用户显式配置的环境变量。 */
+    /** Linux 无硬件 GPU 渲染节点时默认允许软件 OpenGL（llvmpipe），并限制 glibc arena 数量控制原生堆膨胀。 */
     static void configureRenderEnvironment(Map<String, String> environment, String osName, boolean hasHardwareGpu) {
         String os = osName == null ? "" : osName.toLowerCase(java.util.Locale.ROOT);
-        if (!os.contains("linux") || hasHardwareGpu || environment == null) return;
-        environment.putIfAbsent("LIBGL_ALWAYS_SOFTWARE", "1");
+        if (!os.contains("linux") || environment == null) return;
+        environment.putIfAbsent("MALLOC_ARENA_MAX", "2");
+        if (!hasHardwareGpu) {
+            environment.putIfAbsent("LIBGL_ALWAYS_SOFTWARE", "1");
+        }
     }
 
     private static boolean hasLinuxRenderNode() {
@@ -541,8 +582,31 @@ final class RuntimeManager implements AutoCloseable {
         Process child = slot.process;
         if (child == null) return;
         if (slot.expectedExit != null) slot.expectedExit.set(true);
-        terminateProcessTree(child);
-        // 只有确认 terminateProcessTree 返回后才清空句柄，避免状态先变成“未启动”而旧客户端仍在退出。
+        Path shutdownFlag = slot.gameDirectory.resolve("gpu-render-runtime/shutdown.flag");
+        try {
+            if (child.isAlive()) {
+                Files.createDirectories(shutdownFlag.getParent());
+                Files.writeString(shutdownFlag, "stop");
+                long graceSeconds = slot.trainingAotTmp != null ? 15L : 6L;
+                child.waitFor(graceSeconds, TimeUnit.SECONDS);
+            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        } catch (IOException ignored) {
+        } finally {
+            try { Files.deleteIfExists(shutdownFlag); } catch (IOException ignored) {}
+        }
+        if (processTreeAlive(child, child.toHandle().descendants().toList())) {
+            terminateProcessTree(child);
+        } else {
+            // 等待 onExit / reader 收尾与 AOT 缓存落盘完成后再清空句柄
+            long waitDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+            while (System.nanoTime() < waitDeadline && slot.trainingAotTmp != null && slot.trainingAotTarget != null
+                    && !Files.isRegularFile(slot.trainingAotTarget) && Files.isRegularFile(slot.trainingAotTmp)) {
+                try { Thread.sleep(25); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); break; }
+            }
+        }
+        // 只有确认退出后再清空句柄，避免状态先变成“未启动”而旧客户端仍在退出。
         slot.process = null;
     }
 

@@ -31,6 +31,7 @@ export interface GpuRenderRequest {
   pluginVersion?: string
   renderConfigSha256?: string
   imageSendLayout?: 'horizontal' | 'vertical' | 'separate'
+  compressOversizedCollage?: boolean
 }
 
 export interface GpuAgentNodeConfig {

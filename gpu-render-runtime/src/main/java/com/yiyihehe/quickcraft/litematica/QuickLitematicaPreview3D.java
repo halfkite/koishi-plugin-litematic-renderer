@@ -74,6 +74,12 @@ import com.mojang.blaze3d.vertex.PoseStack;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.blockentity.state.BlockEntityRenderState;
 import net.minecraft.client.renderer.entity.state.EntityRenderState;
+import net.minecraft.client.renderer.block.BlockStateModelSet;
+import net.minecraft.client.renderer.block.dispatch.BlockStateModel;
+import net.minecraft.client.renderer.block.dispatch.BlockStateModelPart;
+import net.minecraft.client.renderer.texture.TextureAtlas;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.util.RandomSource;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.material.FluidState;
@@ -193,7 +199,35 @@ public final class QuickLitematicaPreview3D {
             + "|nightVision=" + NIGHT_VISION_PREVIEW + "|level=" + NIGHT_VISION_LEVEL;
 
     public static HeadlessPreview createHeadlessPreview(Path sourcePath) {
-        return new HeadlessPreview(Preview.create(sourcePath.toAbsolutePath().normalize()));
+        return createHeadlessPreview(sourcePath, 0, List.of(), BlockHighlightSupport.DEFAULT_THICKNESS, BlockHighlightSupport.DEFAULT_SPREAD);
+    }
+
+    public static HeadlessPreview createHeadlessPreview(Path sourcePath, List<BlockHighlightSupport.Rule> highlightRules) {
+        return createHeadlessPreview(sourcePath, 0, highlightRules, BlockHighlightSupport.DEFAULT_THICKNESS, BlockHighlightSupport.DEFAULT_SPREAD);
+    }
+
+    public static HeadlessPreview createHeadlessPreview(
+            Path sourcePath,
+            int wholeHighlightColor,
+            List<BlockHighlightSupport.Rule> highlightRules
+    ) {
+        return createHeadlessPreview(sourcePath, wholeHighlightColor, highlightRules,
+                BlockHighlightSupport.DEFAULT_THICKNESS, BlockHighlightSupport.DEFAULT_SPREAD);
+    }
+
+    public static HeadlessPreview createHeadlessPreview(
+            Path sourcePath,
+            int wholeHighlightColor,
+            List<BlockHighlightSupport.Rule> highlightRules,
+            float highlightThickness,
+            float highlightSpread
+    ) {
+        return new HeadlessPreview(Preview.create(
+                sourcePath.toAbsolutePath().normalize(),
+                wholeHighlightColor,
+                highlightRules == null ? List.of() : List.copyOf(highlightRules),
+                highlightThickness,
+                highlightSpread));
     }
 
     private static LitematicaSchematic readForRendering(Path source) {
@@ -353,30 +387,67 @@ public final class QuickLitematicaPreview3D {
         public void export(Path outputPath, int width, int height, int backgroundColor,
                            double yawDegrees, double pitchDegrees, double zoom, boolean autoFill,
                            double brightness, Consumer<Throwable> completion) {
-            if (width <= 0 || height <= 0) {
+            this.export(outputPath, width, height, width, height, backgroundColor, yawDegrees, pitchDegrees,
+                    zoom, autoFill, brightness, completion);
+        }
+
+        public void export(Path outputPath, int captureWidth, int captureHeight,
+                           int targetWidth, int targetHeight, int backgroundColor,
+                           double yawDegrees, double pitchDegrees, double zoom, boolean autoFill,
+                           double brightness, Consumer<Throwable> completion) {
+            if (captureWidth <= 0 || captureHeight <= 0 || targetWidth <= 0 || targetHeight <= 0) {
                 completion.accept(new IllegalArgumentException("Snapshot dimensions must be positive"));
                 return;
             }
             DragState drag = new DragState();
-            drag.setViewport(0, 0, Math.min(width, height));
+            drag.setViewport(0, 0, Math.min(captureWidth, captureHeight));
             drag.setPreset(yawDegrees, pitchDegrees);
             drag.setZoom(zoom, autoFill);
-            this.preview.captureSnapshot(width, height, backgroundColor, drag, message -> {
+            int wholeColor = this.preview.wholeHighlightColor;
+            int renderBg = wholeColor != 0 ? 0 : backgroundColor;
+            this.preview.captureSnapshot(captureWidth, captureHeight, renderBg, drag, message -> {
                 completion.accept(new IllegalStateException(message.getString()));
-            }, image -> Util.ioPool().execute(() -> {
+            }, (image, outlineMask) -> Util.ioPool().execute(() -> {
                 NativeImage framed = image;
                 try {
                     Path parent = outputPath.toAbsolutePath().normalize().getParent();
                     if (parent != null) Files.createDirectories(parent);
-                    brightenViewImage(image, backgroundColor, brightness);
+                    brightenViewImage(image, renderBg, brightness);
+                    Preview.FrameRect frameRect;
                     if (autoFill) {
-                        framed = Preview.smartFrameImage(image, backgroundColor);
+                        Preview.FramedSnapshot framedSnapshot = Preview.smartFrameImageWithRect(image, targetWidth, targetHeight, renderBg);
+                        framed = framedSnapshot.image();
+                        frameRect = framedSnapshot.rect();
+                    } else if (image.getWidth() != targetWidth || image.getHeight() != targetHeight) {
+                        framed = new NativeImage(targetWidth, targetHeight, false);
+                        image.resizeSubRectTo(0, 0, image.getWidth(), image.getHeight(), framed);
+                        frameRect = new Preview.FrameRect(0, 0, image.getWidth(), image.getHeight(), 0, 0, targetWidth, targetHeight);
+                    } else {
+                        frameRect = new Preview.FrameRect(0, 0, image.getWidth(), image.getHeight(), 0, 0, targetWidth, targetHeight);
+                    }
+                    if (wholeColor != 0) {
+                        BlockHighlightSupport.compositeWholeSchematicOutline(
+                                framed, wholeColor, backgroundColor,
+                                this.preview.highlightThickness, this.preview.highlightSpread);
+                    } else if (outlineMask != null) {
+                        boolean transparentBackground = ((backgroundColor >>> 24) & 0xFF) != 0xFF;
+                        BlockHighlightSupport.compositeOutline(
+                                framed, outlineMask,
+                                frameRect.cropX(), frameRect.cropY(), frameRect.cropW(), frameRect.cropH(),
+                                frameRect.dstX(), frameRect.dstY(), frameRect.scaledW(), frameRect.scaledH(),
+                                transparentBackground,
+                                this.preview.highlightThickness,
+                                this.preview.highlightSpread
+                        );
                     }
                     framed.writeToFile(outputPath);
                     Minecraft.getInstance().execute(() -> completion.accept(null));
                 } catch (Throwable throwable) {
                     Minecraft.getInstance().execute(() -> completion.accept(throwable));
                 } finally {
+                    if (outlineMask != null) {
+                        outlineMask.close();
+                    }
                     if (framed != image) {
                         framed.close();
                     }
@@ -436,6 +507,7 @@ public final class QuickLitematicaPreview3D {
     private static final int MAX_DYNAMIC_BLOCK_STATES = 300_000;
     private static final int MAX_DYNAMIC_BLOCK_ENTITIES = 32_768;
     private static final int MAX_DYNAMIC_ENTITIES = 8_192;
+    private static final int MAX_HIGHLIGHTED_BLOCKS = 131_072;
     private static final long MAX_DYNAMIC_BUFFER_BYTES = 128L * 1024L * 1024L;
     private static final float DEFAULT_SLANT_RADIANS = (float) Math.toRadians(32.0);
     private static final float MAX_PITCH_RADIANS = (float) (Math.PI / 2.0);
@@ -461,6 +533,19 @@ public final class QuickLitematicaPreview3D {
     private static final long SOURCE_CHECK_INTERVAL_MILLIS = 1_000L;
     @Nullable
     private static volatile Path currentCacheDirectory;
+
+    public static void releaseIdleGpuCaches() {
+        Runnable task = () -> {
+            SharedDynamicRenderer.closeAll();
+            SharedSnapshotPool.releaseAll();
+        };
+        Minecraft client = Minecraft.getInstance();
+        if (client == null || client.isSameThread()) {
+            task.run();
+        } else {
+            client.execute(task);
+        }
+    }
 
     private QuickLitematicaPreview3D() {
     }
@@ -1025,10 +1110,6 @@ public final class QuickLitematicaPreview3D {
         @Nullable
         private PreparedDynamicScene preparedDynamicScene;
         @Nullable
-        private FeatureRenderDispatcher dynamicDispatcher;
-        @Nullable
-        private RenderBuffers dynamicRenderBuffers;
-        @Nullable
         private FeatureRenderDispatcher.PreparedFrame dynamicFrame;
         @Nullable
         private GpuBufferSlice preparedDynamicProjection;
@@ -1037,15 +1118,28 @@ public final class QuickLitematicaPreview3D {
         private boolean dynamicBufferFallback;
         private boolean dynamicStateFallback;
         private boolean uploadScheduled;
+        private final int wholeHighlightColor;
+        private final float highlightThickness;
+        private final float highlightSpread;
         private final AtomicBoolean snapshotInProgress = new AtomicBoolean();
 
         private Preview(Path sourcePath, Path cachePath, Path tmpPath,
                         String cacheSlot, String resourcePackSignature) {
+            this(sourcePath, cachePath, tmpPath, cacheSlot, resourcePackSignature, 0,
+                    BlockHighlightSupport.DEFAULT_THICKNESS, BlockHighlightSupport.DEFAULT_SPREAD);
+        }
+
+        private Preview(Path sourcePath, Path cachePath, Path tmpPath,
+                        String cacheSlot, String resourcePackSignature,
+                        int wholeHighlightColor, float highlightThickness, float highlightSpread) {
             this.sourcePath = sourcePath;
             this.cachePath = cachePath;
             this.tmpPath = tmpPath;
             this.cacheSlot = cacheSlot;
             this.resourcePackSignature = resourcePackSignature;
+            this.wholeHighlightColor = wholeHighlightColor;
+            this.highlightThickness = BlockHighlightSupport.clampThickness(highlightThickness);
+            this.highlightSpread = BlockHighlightSupport.clampSpread(highlightSpread);
             this.captureSourceStamp();
         }
 
@@ -1062,18 +1156,26 @@ public final class QuickLitematicaPreview3D {
         }
 
         private static Preview create(Path sourcePath) {
+            return create(sourcePath, 0, List.of(), BlockHighlightSupport.DEFAULT_THICKNESS, BlockHighlightSupport.DEFAULT_SPREAD);
+        }
+
+        private static Preview create(Path sourcePath, int wholeHighlightColor, List<BlockHighlightSupport.Rule> highlightRules,
+                                      float highlightThickness, float highlightSpread) {
             Path transientPath = cacheDirectory().resolve("queued-" + Long.toUnsignedString(System.nanoTime()) + ".tmp");
-            Preview preview = new Preview(sourcePath, transientPath, transientPath, "", currentResourcePackSignature());
+            Preview preview = new Preview(sourcePath, transientPath, transientPath, "", currentResourcePackSignature(),
+                    wholeHighlightColor, highlightThickness, highlightSpread);
+            List<BlockHighlightSupport.Rule> rules = highlightRules == null ? List.of() : List.copyOf(highlightRules);
             preview.progress = PROGRESS_START;
-            preview.future = PREVIEW_EXECUTOR.submit(() -> preview.loadDirect(sourcePath));
+            preview.future = PREVIEW_EXECUTOR.submit(() -> preview.loadDirect(sourcePath, rules));
             return preview;
         }
 
-        private void loadDirect(Path sourcePath) {
+        private void loadDirect(Path sourcePath, List<BlockHighlightSupport.Rule> highlightRules) {
             try {
-                String sourceHash = hashFileCancellable(sourcePath, this.cancelled);
-                Path target = cacheDirectory().resolve(sourceHash + ".qcp3d");
-                MeshData cached = CacheFile.read(target, this.cancelled);
+                boolean hasHighlights = highlightRules != null && !highlightRules.isEmpty();
+                String sourceHash = hasHighlights ? null : hashFileCancellable(sourcePath, this.cancelled);
+                Path target = hasHighlights ? null : cacheDirectory().resolve(sourceHash + ".qcp3d");
+                MeshData cached = target == null ? null : CacheFile.read(target, this.cancelled);
                 if (cached != null) {
                     this.throwIfCancelled();
                     this.meshData = cached;
@@ -1086,7 +1188,7 @@ public final class QuickLitematicaPreview3D {
                 LitematicaSchematic schematic = readForRendering(sourcePath);
                 this.throwIfCancelled();
                 if (schematic == null) throw new IllegalStateException("Cannot read litematic file");
-                MeshData built = MeshBuilder.build(schematic, this.cancelled, value -> this.progress = value);
+                MeshData built = MeshBuilder.build(schematic, highlightRules, this.cancelled, value -> this.progress = value);
                 this.throwIfCancelled();
                 if (!built.withinBudget()) {
                     built.closeDynamic();
@@ -1095,12 +1197,14 @@ public final class QuickLitematicaPreview3D {
                     return;
                 }
                 this.meshData = built;
-                try {
-                    CacheFile.writeAtomically(this.tmpPath, target, built, this.cancelled, value -> this.progress = value);
-                    LOGGER.info("GPU mesh cache saved: {} ({} bytes)", sourcePath.getFileName(), Files.size(target));
-                } catch (IOException cacheError) {
-                    LOGGER.warn("Mesh cache write failed; using the completed mesh", cacheError);
-                    deleteTmpQuietly(this.tmpPath);
+                if (target != null) {
+                    try {
+                        CacheFile.writeAtomically(this.tmpPath, target, built, this.cancelled, value -> this.progress = value);
+                        LOGGER.info("GPU mesh cache saved: {} ({} bytes)", sourcePath.getFileName(), Files.size(target));
+                    } catch (IOException cacheError) {
+                        LOGGER.warn("Mesh cache write failed; using the completed mesh", cacheError);
+                        deleteTmpQuietly(this.tmpPath);
+                    }
                 }
                 this.throwIfCancelled();
                 this.progress = 1.0F;
@@ -1500,21 +1604,13 @@ public final class QuickLitematicaPreview3D {
                     this.drawDynamic(data, modelView, viewSize, fallbackNodes);
                 }
                 Minecraft client = Minecraft.getInstance();
-                RenderBuffers renderBuffers = new RenderBuffers(1);
-                FeatureRenderDispatcher dispatcher = new FeatureRenderDispatcher(
-                        renderBuffers,
-                        client.getModelManager(),
-                        client.getAtlasManager(),
-                        client.font,
-                        client.gameRenderer.gameRenderState()
-                );
+                FeatureRenderDispatcher dispatcher = SharedDynamicRenderer.acquire(client);
                 FeatureRenderDispatcher.PreparedFrame frame = dispatcher.prepareFrame(fallbackNodes);
                 try {
                     FeatureRenderDispatcher.renderAllFeatures(Objects.requireNonNull(this.activeRenderPass), frame);
                 } finally {
                     frame.close();
-                    dispatcher.close();
-                    renderBuffers.close();
+                    SharedDynamicRenderer.endFrame();
                 }
                 return true;
             } finally {
@@ -1543,7 +1639,7 @@ public final class QuickLitematicaPreview3D {
         }
 
         private void prepareDynamicFrame(MeshData data) {
-            if (this.dynamicBufferFallback || !data.hasDynamicContent()) {
+            if (this.dynamicBufferFallback || !data.needsFeatureFrame()) {
                 return;
             }
             // 动态帧的准备结果与视角相关，不能跨视角复用：批量导出时第二个视角
@@ -1555,16 +1651,14 @@ public final class QuickLitematicaPreview3D {
             this.dynamicStateFallback = false;
 
             DynamicScene scene = data.dynamicScene();
-            if (scene.isEmpty()) {
+            if (scene.isEmpty() && !data.hasHighlights()) {
                 this.dynamicBufferFallback = true;
                 this.preparedDynamicScene = PreparedDynamicScene.EMPTY;
                 data.closeDynamic();
                 return;
             }
 
-            FeatureRenderDispatcher dispatcher = null;
             FeatureRenderDispatcher.PreparedFrame frame = null;
-            RenderBuffers renderBuffers = null;
             try {
                 Minecraft client = Minecraft.getInstance();
                 SubmitNodeStorage submitNodes = new SubmitNodeStorage();
@@ -1575,7 +1669,11 @@ public final class QuickLitematicaPreview3D {
                     matrices.pushPose();
                     try {
                         matrices.translate(pos.getX(), pos.getY(), pos.getZ());
-                        renderBlockEntity(client, entity, matrices, submitNodes, cameraState);
+                        Integer hlColor = data.highlightColorAt(pos);
+                        SubmitNodeCollector collector = hlColor == null
+                                ? submitNodes
+                                : BlockHighlightSupport.wrapCollector(submitNodes, hlColor);
+                        renderBlockEntity(client, entity, matrices, collector, cameraState);
                     } catch (Throwable ignored) {
                     } finally {
                         matrices.popPose();
@@ -1601,14 +1699,11 @@ public final class QuickLitematicaPreview3D {
                     }
                 });
 
-                renderBuffers = new RenderBuffers(1);
-                dispatcher = new FeatureRenderDispatcher(
-                        renderBuffers,
-                        client.getModelManager(),
-                        client.getAtlasManager(),
-                        client.font,
-                        client.gameRenderer.gameRenderState()
-                );
+                if (data.hasHighlights()) {
+                    submitHighlightedBlocks(client, data, scene, matrices, submitNodes);
+                }
+
+                FeatureRenderDispatcher dispatcher = SharedDynamicRenderer.acquire(client);
                 Matrix4fStack renderStack = RenderSystem.getModelViewStack();
                 renderStack.pushMatrix();
                 try {
@@ -1618,17 +1713,106 @@ public final class QuickLitematicaPreview3D {
                     renderStack.popMatrix();
                 }
 
-                // 26.3 的 StagedVertexBuffer 改为内部 GPU 缓冲池；由 dispatcher 统一管理生命周期。
-                // 动态场景仍保留在 data 中，下一个视角重建动态帧时会重新提交。
-                this.dynamicDispatcher = dispatcher;
+                // 26.3 的 StagedVertexBuffer 改为内部 GPU 缓冲池；由 SharedDynamicRenderer 复用，不按帧重建。
                 this.dynamicFrame = frame;
-                this.dynamicRenderBuffers = renderBuffers;
             } catch (Throwable ignored) {
                 closeQuietly(frame);
-                closeQuietly(dispatcher);
-                closeQuietly(renderBuffers);
+                SharedDynamicRenderer.endFrame();
                 this.dynamicBufferFallback = true;
                 this.prepareDynamicStates(data);
+            }
+        }
+
+        private static void submitHighlightedBlocks(
+                Minecraft client,
+                MeshData data,
+                DynamicScene scene,
+                PoseStack matrices,
+                SubmitNodeCollector collector
+        ) {
+            record OutlineModelKey(BlockState state, long seed) {}
+            BlockStateModelSet modelSet = client.getModelManager().getBlockStateModelSet();
+            FluidRenderer fluidRenderer = new FluidRenderer(client.getModelManager().getFluidStateModelSet());
+            Map<OutlineModelKey, List<BlockStateModelPart>> partsCache = new HashMap<>();
+            RandomSource random = RandomSource.createThreadLocalInstance();
+            var outlineRenderType = net.minecraft.client.renderer.rendertype.RenderTypes.outline(TextureAtlas.LOCATION_BLOCKS);
+
+            for (HighlightedBlock hb : data.highlightedBlocks()) {
+                BlockPos renderPos = hb.renderPos();
+                BlockState state = hb.state();
+                if (state.getRenderShape() == RenderShape.MODEL) {
+                    OutlineModelKey key = new OutlineModelKey(state, state.getSeed(hb.sourcePos()));
+                    List<BlockStateModelPart> parts = partsCache.get(key);
+                    if (parts == null) {
+                        BlockStateModel model = modelSet.get(state);
+                        random.setSeed(key.seed());
+                        List<BlockStateModelPart> collected = new ArrayList<>();
+                        model.collectParts(random, collected);
+                        parts = List.copyOf(collected);
+                        if (partsCache.size() >= 2048) {
+                            partsCache.clear();
+                        }
+                        partsCache.put(key, parts);
+                    }
+                    if (!parts.isEmpty()) {
+                        matrices.pushPose();
+                        try {
+                            matrices.translate(renderPos.getX(), renderPos.getY(), renderPos.getZ());
+                            matrices.translate(state.getOffset(hb.sourcePos()));
+                            collector.submitBlockModel(
+                                    matrices,
+                                    outlineRenderType,
+                                    parts,
+                                    new int[0],
+                                    net.minecraft.util.LightCoordsUtil.FULL_BRIGHT,
+                                    0,
+                                    hb.color()
+                            );
+                        } finally {
+                            matrices.popPose();
+                        }
+                    }
+                }
+
+                if (!state.getFluidState().isEmpty() && scene.world() != null && client.level != null) {
+                    BlockPos simPos = simulationBlockPos(renderPos.getX(), renderPos.getY(), renderPos.getZ());
+                    DummyWorld fluidWorld = scene.world();
+                    ClientLevel clientWorld = client.level;
+                    BlockAndTintGetter fluidView = new BlockAndTintGetter() {
+                        private final LevelLightEngine lighting = new FakeLightingProvider(
+                                new ChunkCacheSchematic(clientWorld, clientWorld, BlockPos.ZERO, 0));
+
+                        @Override public CardinalLighting cardinalLighting() { return clientWorld.cardinalLighting(); }
+                        @Override public LevelLightEngine getLightEngine() { return lighting; }
+                        @Override public int getBlockTint(BlockPos p, ColorResolver resolver) { return -1; }
+                        @Override public @Nullable BlockEntity getBlockEntity(BlockPos p) { return fluidWorld.getBlockEntity(p); }
+                        @Override public BlockState getBlockState(BlockPos p) { return fluidWorld.getBlockState(p); }
+                        @Override public FluidState getFluidState(BlockPos p) { return fluidWorld.getFluidState(p); }
+                        @Override public int getHeight() { return fluidWorld.getHeight(); }
+                        @Override public int getMinY() { return fluidWorld.getMinY(); }
+                    };
+                    matrices.pushPose();
+                    try {
+                        matrices.translate(
+                                renderPos.getX() - (simPos.getX() & 15),
+                                renderPos.getY() - (simPos.getY() & 15),
+                                renderPos.getZ() - (simPos.getZ() & 15)
+                        );
+                        collector.submitCustomGeometry(
+                                matrices,
+                                outlineRenderType,
+                                (pose, vertices) -> fluidRenderer.tesselate(
+                                        fluidView,
+                                        simPos,
+                                        layer -> new BlockHighlightSupport.FluidOutlineVertices(vertices, pose.pose(), hb.color()),
+                                        state,
+                                        state.getFluidState()
+                                )
+                        );
+                    } finally {
+                        matrices.popPose();
+                    }
+                }
             }
         }
 
@@ -1947,12 +2131,12 @@ public final class QuickLitematicaPreview3D {
             }
 
             Path outputPath;
-            RenderTarget framebuffer;
+            RenderTarget framebuffer = null;
+            boolean handedOffToCopy = false;
             try {
                 Files.createDirectories(outputDirectory);
                 outputPath = this.nextOutputPath(outputDirectory, resolution);
-                framebuffer = new TextureTarget("QuickCraft PNG export", resolution, resolution,
-                        GpuFormat.RGBA8_UNORM, GpuFormat.D32_FLOAT);
+                framebuffer = SharedSnapshotPool.acquireTarget("QuickCraft PNG export", resolution, resolution);
                 Vector4f clearColor = new Vector4f(
                         ((backgroundColor >> 16) & 0xFF) / 255.0F,
                         ((backgroundColor >> 8) & 0xFF) / 255.0F,
@@ -1966,29 +2150,32 @@ public final class QuickLitematicaPreview3D {
                         0.0D
                 );
                 this.renderSnapshot(framebuffer, data, drag, clearColor);
-            } catch (Throwable ignored) {
-                this.snapshotInProgress.set(false);
-                callback.accept(Component.translatable("quickcraft.litematica.preview_3d.export_failed"));
-                return;
-            }
 
-            boolean keepBackgroundOpaque = ((backgroundColor >>> 24) & 0xFF) == 0xFF;
-            copySnapshot(framebuffer, keepBackgroundOpaque, image -> Util.ioPool().execute(() -> {
-                try {
-                    image.writeToFile(outputPath);
-                    Minecraft.getInstance().execute(() -> callback.accept(Component.translatable(
-                            "quickcraft.litematica.preview_3d.export_success", outputPath.getFileName().toString()
-                    )));
-                } catch (Exception ignored) {
-                    Minecraft.getInstance().execute(() -> callback.accept(Component.translatable("quickcraft.litematica.preview_3d.export_failed")));
-                } finally {
-                    image.close();
+                boolean keepBackgroundOpaque = ((backgroundColor >>> 24) & 0xFF) == 0xFF;
+                handedOffToCopy = true;
+                copySnapshot(framebuffer, keepBackgroundOpaque, image -> Util.ioPool().execute(() -> {
+                    try {
+                        image.writeToFile(outputPath);
+                        Minecraft.getInstance().execute(() -> callback.accept(Component.translatable(
+                                "quickcraft.litematica.preview_3d.export_success", outputPath.getFileName().toString()
+                        )));
+                    } catch (Exception ignored) {
+                        Minecraft.getInstance().execute(() -> callback.accept(Component.translatable("quickcraft.litematica.preview_3d.export_failed")));
+                    } finally {
+                        image.close();
+                        this.snapshotInProgress.set(false);
+                    }
+                }), throwable -> {
                     this.snapshotInProgress.set(false);
+                    callback.accept(Component.translatable("quickcraft.litematica.preview_3d.export_failed"));
+                });
+            } catch (Throwable ignored) {
+                if (!handedOffToCopy && framebuffer != null) {
+                    SharedSnapshotPool.releaseTarget(framebuffer, true);
                 }
-            }), throwable -> {
                 this.snapshotInProgress.set(false);
                 callback.accept(Component.translatable("quickcraft.litematica.preview_3d.export_failed"));
-            });
+            }
         }
 
         private void copyImage(int resolution, int backgroundColor, DragState drag, Consumer<Component> callback) {
@@ -2022,10 +2209,10 @@ public final class QuickLitematicaPreview3D {
                 return;
             }
 
-            RenderTarget framebuffer;
+            RenderTarget framebuffer = null;
+            boolean handedOffToCopy = false;
             try {
-                framebuffer = new TextureTarget("QuickCraft clipboard snapshot", resolution, resolution,
-                        GpuFormat.RGBA8_UNORM, GpuFormat.D32_FLOAT);
+                framebuffer = SharedSnapshotPool.acquireTarget("QuickCraft clipboard snapshot", resolution, resolution);
                 Vector4f clearColor = new Vector4f(
                         ((backgroundColor >> 16) & 0xFF) / 255.0F,
                         ((backgroundColor >> 8) & 0xFF) / 255.0F,
@@ -2039,41 +2226,49 @@ public final class QuickLitematicaPreview3D {
                         0.0D
                 );
                 this.renderSnapshot(framebuffer, data, drag, clearColor);
-            } catch (Throwable ignored) {
-                this.snapshotInProgress.set(false);
-                callback.accept(Component.translatable("quickcraft.litematica.preview_3d.copy_failed"));
-                return;
-            }
 
-            boolean keepBackgroundOpaque = ((backgroundColor >>> 24) & 0xFF) == 0xFF;
-            copySnapshot(framebuffer, keepBackgroundOpaque, image -> Util.ioPool().execute(() -> {
-                try {
-                    copyToWindowsClipboard(image, ((backgroundColor >>> 24) & 0xFF) != 0xFF);
-                    Minecraft.getInstance().execute(() -> callback.accept(Component.translatable(
-                            "quickcraft.litematica.preview_3d.copy_success"
-                    )));
-                } catch (Throwable throwable) {
-                    LOGGER.error("Failed to copy the 3D preview image to the Windows clipboard", throwable);
-                    Minecraft.getInstance().execute(() -> callback.accept(Component.translatable(
-                            "quickcraft.litematica.preview_3d.copy_failed"
-                    )));
-                } finally {
-                    image.close();
+                boolean keepBackgroundOpaque = ((backgroundColor >>> 24) & 0xFF) == 0xFF;
+                handedOffToCopy = true;
+                copySnapshot(framebuffer, keepBackgroundOpaque, image -> Util.ioPool().execute(() -> {
+                    try {
+                        copyToWindowsClipboard(image, ((backgroundColor >>> 24) & 0xFF) != 0xFF);
+                        Minecraft.getInstance().execute(() -> callback.accept(Component.translatable(
+                                "quickcraft.litematica.preview_3d.copy_success"
+                        )));
+                    } catch (Throwable throwable) {
+                        LOGGER.error("Failed to copy the 3D preview image to the Windows clipboard", throwable);
+                        Minecraft.getInstance().execute(() -> callback.accept(Component.translatable(
+                                "quickcraft.litematica.preview_3d.copy_failed"
+                        )));
+                    } finally {
+                        image.close();
+                        this.snapshotInProgress.set(false);
+                    }
+                }), throwable -> {
                     this.snapshotInProgress.set(false);
+                    callback.accept(Component.translatable("quickcraft.litematica.preview_3d.copy_failed"));
+                });
+            } catch (Throwable ignored) {
+                if (!handedOffToCopy && framebuffer != null) {
+                    SharedSnapshotPool.releaseTarget(framebuffer, true);
                 }
-            }), throwable -> {
                 this.snapshotInProgress.set(false);
                 callback.accept(Component.translatable("quickcraft.litematica.preview_3d.copy_failed"));
-            });
+            }
         }
 
         private void captureSnapshot(int resolution, int backgroundColor, DragState drag,
                                      Consumer<Component> callback, Consumer<NativeImage> imageCallback) {
-            this.captureSnapshot(resolution, resolution, backgroundColor, drag, callback, imageCallback);
+            this.captureSnapshot(resolution, resolution, backgroundColor, drag, callback,
+                    (image, ignoredOutline) -> {
+                        if (ignoredOutline != null) ignoredOutline.close();
+                        imageCallback.accept(image);
+                    });
         }
 
         private void captureSnapshot(int width, int height, int backgroundColor, DragState drag,
-                                     Consumer<Component> callback, Consumer<NativeImage> imageCallback) {
+                                     Consumer<Component> callback,
+                                     java.util.function.BiConsumer<NativeImage, NativeImage> imageCallback) {
             if (isShaderPackActive()) {
                 callback.accept(Component.translatable("quickcraft.message.litematica.preview_3d.shader_disabled"));
                 return;
@@ -2099,10 +2294,15 @@ public final class QuickLitematicaPreview3D {
                 return;
             }
 
-            RenderTarget framebuffer;
+            RenderTarget framebuffer = null;
+            RenderTarget outlineTarget = null;
+            boolean handedOffToCopy = false;
             try {
-                framebuffer = new TextureTarget("Litematic GPU snapshot", width, height,
-                        GpuFormat.RGBA8_UNORM, GpuFormat.D32_FLOAT);
+                framebuffer = SharedSnapshotPool.acquireTarget("Litematic GPU snapshot", width, height);
+                boolean renderOutline = this.dynamicFrame != null && this.dynamicFrame.hasAnyOutline();
+                if (renderOutline) {
+                    outlineTarget = SharedSnapshotPool.acquireOutlineTarget("Litematic GPU outline", width, height);
+                }
                 Vector4f clearColor = new Vector4f(
                         ((backgroundColor >> 16) & 0xFF) / 255.0F,
                         ((backgroundColor >> 8) & 0xFF) / 255.0F,
@@ -2115,23 +2315,36 @@ public final class QuickLitematicaPreview3D {
                         Objects.requireNonNull(framebuffer.getDepthTexture()),
                         0.0D
                 );
-                this.renderSnapshot(framebuffer, data, drag, clearColor);
+                this.renderSnapshot(framebuffer, outlineTarget, data, drag, clearColor);
+
+                boolean keepBackgroundOpaque = ((backgroundColor >>> 24) & 0xFF) == 0xFF;
+                handedOffToCopy = true;
+                copySnapshotWithOutline(framebuffer, outlineTarget, keepBackgroundOpaque, imageCallback, throwable -> {
+                    LOGGER.error("Failed to read back headless GPU snapshot for {}", this.sourcePath, throwable);
+                    this.snapshotInProgress.set(false);
+                    callback.accept(Component.translatable("quickcraft.litematica.preview_3d.preview_write_failed"));
+                });
             } catch (Throwable throwable) {
+                if (!handedOffToCopy) {
+                    if (outlineTarget != null) {
+                        SharedSnapshotPool.releaseOutlineTarget(outlineTarget, true);
+                    }
+                    if (framebuffer != null) {
+                        SharedSnapshotPool.releaseTarget(framebuffer, true);
+                    }
+                }
                 LOGGER.error("Failed to render headless GPU snapshot for {}", this.sourcePath, throwable);
                 this.snapshotInProgress.set(false);
                 callback.accept(Component.translatable("quickcraft.litematica.preview_3d.preview_write_failed"));
-                return;
             }
-
-            boolean keepBackgroundOpaque = ((backgroundColor >>> 24) & 0xFF) == 0xFF;
-            copySnapshot(framebuffer, keepBackgroundOpaque, imageCallback, throwable -> {
-                LOGGER.error("Failed to read back headless GPU snapshot for {}", this.sourcePath, throwable);
-                this.snapshotInProgress.set(false);
-                callback.accept(Component.translatable("quickcraft.litematica.preview_3d.preview_write_failed"));
-            });
         }
 
         private void renderSnapshot(RenderTarget framebuffer, MeshData data, DragState drag, Vector4f clearColor) {
+            this.renderSnapshot(framebuffer, null, data, drag, clearColor);
+        }
+
+        private void renderSnapshot(RenderTarget framebuffer, @Nullable RenderTarget outlineTarget,
+                                    MeshData data, DragState drag, Vector4f clearColor) {
             var previousLights = RenderSystem.getShaderLights();
             RenderSystem.backupProjectionMatrix();
             try {
@@ -2177,6 +2390,28 @@ public final class QuickLitematicaPreview3D {
                     this.drawDynamicContent(data, modelView, framebuffer.width);
                     this.drawTranslucentBuffer(modelView);
                 }
+                if (outlineTarget != null && this.dynamicFrame != null
+                        && this.dynamicFrame.hasAnyOutline() && this.preparedDynamicProjection != null) {
+                    RenderSystem.backupProjectionMatrix();
+                    RenderSystem.setProjectionMatrix(this.preparedDynamicProjection, ProjectionType.ORTHOGRAPHIC);
+                    Matrix4fStack renderStack = RenderSystem.getModelViewStack();
+                    renderStack.pushMatrix();
+                    try {
+                        renderStack.identity();
+                        try (RenderPass outlinePass = RenderSystem.getDevice().createCommandEncoder().createRenderPass(
+                                () -> "Litematic GPU outline",
+                                outlineTarget.getColorTextureView(),
+                                java.util.Optional.of(new Vector4f(0.0F, 0.0F, 0.0F, 0.0F)),
+                                null,
+                                java.util.OptionalDouble.empty())) {
+                            RenderSystem.bindDefaultUniforms(outlinePass);
+                            this.dynamicFrame.executeOutline(outlinePass);
+                        }
+                    } finally {
+                        renderStack.popMatrix();
+                        RenderSystem.restoreProjectionMatrix();
+                    }
+                }
             } finally {
                 this.activeRenderPass = null;
                 this.preparedDynamicProjection = null;
@@ -2191,53 +2426,154 @@ public final class QuickLitematicaPreview3D {
                 Consumer<NativeImage> callback,
                 Consumer<Throwable> errorCallback
         ) {
+            copySnapshotWithOutline(framebuffer, null, keepBackgroundOpaque, (image, ignoredOutline) -> {
+                if (ignoredOutline != null) ignoredOutline.close();
+                callback.accept(image);
+            }, errorCallback);
+        }
+
+        private static void copySnapshotWithOutline(
+                RenderTarget framebuffer,
+                @Nullable RenderTarget outlineTarget,
+                boolean keepBackgroundOpaque,
+                java.util.function.BiConsumer<NativeImage, NativeImage> callback,
+                Consumer<Throwable> errorCallback
+        ) {
             var texture = Objects.requireNonNull(framebuffer.getColorTexture());
             int width = framebuffer.width;
             int height = framebuffer.height;
             int pixelSize = texture.getFormat().blockSize();
             var device = RenderSystem.getDevice();
-            GpuBuffer buffer = device.createBuffer(
-                    () -> "QuickCraft PNG readback",
-                    GpuBuffer.USAGE_MAP_READ | GpuBuffer.USAGE_COPY_DST,
-                    width * height * pixelSize
-            );
-            device.createCommandEncoder().copyTextureToBuffer(texture, buffer, 0, () -> {
-                ByteBuffer pixelData;
-                try (var view = buffer.map(true, false)) {
-                    var pixels = view.data();
-                    pixelData = ByteBuffer.allocate(pixels.remaining()).order(pixels.order());
-                    pixelData.put(pixels).flip();
-                } catch (Throwable throwable) {
-                    errorCallback.accept(throwable);
-                    return;
-                } finally {
-                    try {
-                        buffer.close();
-                    } finally {
-                        framebuffer.destroyBuffers();
-                    }
-                }
-
-                Util.backgroundExecutor().execute(() -> {
+            int byteSize = Math.multiplyExact(Math.multiplyExact(width, height), pixelSize);
+            GpuBuffer buffer = SharedSnapshotPool.acquireReadbackBuffer(byteSize);
+            try {
+                device.createCommandEncoder().copyTextureToBuffer(texture, buffer, 0, () -> {
                     NativeImage image = null;
-                    try {
+                    boolean handedOff = false;
+                    boolean released = false;
+                    try (var view = buffer.map(true, false)) {
+                        var pixels = view.data();
                         image = new NativeImage(width, height, false);
+                        int rowStride = width * pixelSize;
                         for (int y = 0; y < height; y++) {
+                            int dstY = height - y - 1;
+                            int rowOffset = y * rowStride;
                             for (int x = 0; x < width; x++) {
-                                int color = pixelData.getInt((x + y * width) * pixelSize);
-                                image.setPixelABGR(x, height - y - 1, keepBackgroundOpaque ? color | 0xFF000000 : color);
+                                int color = pixels.getInt(rowOffset + x * pixelSize);
+                                image.setPixelABGR(x, dstY, keepBackgroundOpaque ? color | 0xFF000000 : color);
                             }
                         }
-                        callback.accept(image);
+                        SharedSnapshotPool.releaseReadbackBuffer(buffer);
+                        SharedSnapshotPool.releaseTarget(framebuffer, false);
+                        released = true;
+                        NativeImage readyColor = image;
+                        if (outlineTarget == null) {
+                            handedOff = true;
+                            Util.backgroundExecutor().execute(() -> {
+                                try {
+                                    callback.accept(readyColor, null);
+                                } catch (Throwable throwable) {
+                                    readyColor.close();
+                                    errorCallback.accept(throwable);
+                                }
+                            });
+                        } else {
+                            handedOff = true;
+                            copyOutlineMask(outlineTarget, readyColor, callback, errorCallback);
+                        }
                     } catch (Throwable throwable) {
-                        if (image != null) image.close();
-                        errorCallback.accept(throwable);
+                        if (!handedOff) {
+                            if (image != null) image.close();
+                            if (!released) {
+                                SharedSnapshotPool.releaseReadbackBuffer(buffer);
+                                SharedSnapshotPool.releaseTarget(framebuffer, true);
+                            }
+                            if (outlineTarget != null) {
+                                SharedSnapshotPool.releaseOutlineTarget(outlineTarget, true);
+                            }
+                            errorCallback.accept(throwable);
+                        }
                     }
-                });
-            }, 0);
+                }, 0);
+            } catch (Throwable submitError) {
+                SharedSnapshotPool.releaseReadbackBuffer(buffer);
+                SharedSnapshotPool.releaseTarget(framebuffer, true);
+                if (outlineTarget != null) {
+                    SharedSnapshotPool.releaseOutlineTarget(outlineTarget, true);
+                }
+                throw submitError;
+            }
         }
 
-        private static NativeImage smartFrameImage(NativeImage source, int backgroundColor) {
+        private static void copyOutlineMask(
+                RenderTarget outlineTarget,
+                NativeImage colorImage,
+                java.util.function.BiConsumer<NativeImage, NativeImage> callback,
+                Consumer<Throwable> errorCallback
+        ) {
+            var texture = Objects.requireNonNull(outlineTarget.getColorTexture());
+            int width = outlineTarget.width;
+            int height = outlineTarget.height;
+            int pixelSize = texture.getFormat().blockSize();
+            var device = RenderSystem.getDevice();
+            int byteSize = Math.multiplyExact(Math.multiplyExact(width, height), pixelSize);
+            GpuBuffer outlineBuffer = SharedSnapshotPool.acquireOutlineReadbackBuffer(byteSize);
+            try {
+                device.createCommandEncoder().copyTextureToBuffer(texture, outlineBuffer, 0, () -> {
+                    NativeImage mask = null;
+                    boolean handedOff = false;
+                    boolean released = false;
+                    try (var view = outlineBuffer.map(true, false)) {
+                        var pixels = view.data();
+                        mask = new NativeImage(width, height, false);
+                        int rowStride = width * pixelSize;
+                        for (int y = 0; y < height; y++) {
+                            int dstY = height - y - 1;
+                            int rowOffset = y * rowStride;
+                            for (int x = 0; x < width; x++) {
+                                mask.setPixelABGR(x, dstY, pixels.getInt(rowOffset + x * pixelSize));
+                            }
+                        }
+                        SharedSnapshotPool.releaseOutlineReadbackBuffer(outlineBuffer);
+                        SharedSnapshotPool.releaseOutlineTarget(outlineTarget, false);
+                        released = true;
+                        NativeImage readyMask = mask;
+                        handedOff = true;
+                        Util.backgroundExecutor().execute(() -> {
+                            try {
+                                callback.accept(colorImage, readyMask);
+                            } catch (Throwable throwable) {
+                                colorImage.close();
+                                readyMask.close();
+                                errorCallback.accept(throwable);
+                            }
+                        });
+                    } catch (Throwable throwable) {
+                        if (!handedOff) {
+                            colorImage.close();
+                            if (mask != null) mask.close();
+                            if (!released) {
+                                SharedSnapshotPool.releaseOutlineReadbackBuffer(outlineBuffer);
+                                SharedSnapshotPool.releaseOutlineTarget(outlineTarget, true);
+                            }
+                            errorCallback.accept(throwable);
+                        }
+                    }
+                }, 0);
+            } catch (Throwable submitError) {
+                colorImage.close();
+                SharedSnapshotPool.releaseOutlineReadbackBuffer(outlineBuffer);
+                SharedSnapshotPool.releaseOutlineTarget(outlineTarget, true);
+                throw submitError;
+            }
+        }
+
+        private record FrameRect(int cropX, int cropY, int cropW, int cropH,
+                                 int dstX, int dstY, int scaledW, int scaledH) {}
+
+        private record FramedSnapshot(NativeImage image, FrameRect rect) {}
+
+        private static FramedSnapshot smartFrameImageWithRect(NativeImage source, int targetWidth, int targetHeight, int backgroundColor) {
             int width = source.getWidth();
             int height = source.getHeight();
             boolean transparentBackground = ((backgroundColor >>> 24) & 0xFF) != 0xFF;
@@ -2296,24 +2632,29 @@ public final class QuickLitematicaPreview3D {
             }
 
             if (maxX < minX || maxY < minY) {
-                return source;
+                if (width == targetWidth && height == targetHeight) {
+                    return new FramedSnapshot(source, new FrameRect(0, 0, width, height, 0, 0, width, height));
+                }
+                NativeImage scaledEmpty = new NativeImage(targetWidth, targetHeight, false);
+                source.resizeSubRectTo(0, 0, width, height, scaledEmpty);
+                return new FramedSnapshot(scaledEmpty, new FrameRect(0, 0, width, height, 0, 0, targetWidth, targetHeight));
             }
 
             int cropWidth = maxX - minX + 1;
             int cropHeight = maxY - minY + 1;
-            double scale = Math.min(width * SMART_FIT_PADDING / cropWidth,
-                    height * SMART_FIT_PADDING / cropHeight);
-            int targetWidth = Math.max(1, (int) Math.round(cropWidth * scale));
-            int targetHeight = Math.max(1, (int) Math.round(cropHeight * scale));
-            NativeImage resized = new NativeImage(targetWidth, targetHeight, false);
-            NativeImage framed = new NativeImage(width, height, false);
+            double scale = Math.min(targetWidth * SMART_FIT_PADDING / cropWidth,
+                    targetHeight * SMART_FIT_PADDING / cropHeight);
+            int scaledWidth = Math.max(1, (int) Math.round(cropWidth * scale));
+            int scaledHeight = Math.max(1, (int) Math.round(cropHeight * scale));
+            int dstX = (targetWidth - scaledWidth) / 2;
+            int dstY = (targetHeight - scaledHeight) / 2;
+            NativeImage resized = new NativeImage(scaledWidth, scaledHeight, false);
+            NativeImage framed = new NativeImage(targetWidth, targetHeight, false);
             try {
                 source.resizeSubRectTo(minX, minY, cropWidth, cropHeight, resized);
-                framed.fillRect(0, 0, width, height, backgroundColor);
-                resized.copyRect(framed, 0, 0,
-                        (width - targetWidth) / 2, (height - targetHeight) / 2,
-                        targetWidth, targetHeight, false, false);
-                return framed;
+                framed.fillRect(0, 0, targetWidth, targetHeight, backgroundColor);
+                resized.copyRect(framed, 0, 0, dstX, dstY, scaledWidth, scaledHeight, false, false);
+                return new FramedSnapshot(framed, new FrameRect(minX, minY, cropWidth, cropHeight, dstX, dstY, scaledWidth, scaledHeight));
             } catch (RuntimeException | Error throwable) {
                 framed.close();
                 throw throwable;
@@ -2559,14 +2900,9 @@ public final class QuickLitematicaPreview3D {
 
         private void closeDynamicFrame() {
             FeatureRenderDispatcher.PreparedFrame frame = this.dynamicFrame;
-            FeatureRenderDispatcher dispatcher = this.dynamicDispatcher;
-            RenderBuffers renderBuffers = this.dynamicRenderBuffers;
             this.dynamicFrame = null;
-            this.dynamicDispatcher = null;
-            this.dynamicRenderBuffers = null;
             closeQuietly(frame);
-            closeQuietly(dispatcher);
-            closeQuietly(renderBuffers);
+            SharedDynamicRenderer.endFrame();
         }
 
         private static void closeQuietly(@Nullable AutoCloseable resource) {
@@ -3130,6 +3466,15 @@ public final class QuickLitematicaPreview3D {
         }
 
         private static MeshData build(LitematicaSchematic schematic, AtomicBoolean cancelled, ProgressSink progressSink) {
+            return build(schematic, List.of(), cancelled, progressSink);
+        }
+
+        private static MeshData build(
+                LitematicaSchematic schematic,
+                List<BlockHighlightSupport.Rule> highlightRules,
+                AtomicBoolean cancelled,
+                ProgressSink progressSink
+        ) {
             Minecraft client = Minecraft.getInstance();
             if (client.level == null) {
                 throw new IllegalStateException("Litematica preview needs a loaded client world");
@@ -3142,6 +3487,8 @@ public final class QuickLitematicaPreview3D {
             Map<BlockPos, BlockStateData> blockStates = new HashMap<>();
             List<BlockEntityData> blockEntities = new ArrayList<>();
             List<EntityData> entities = new ArrayList<>();
+            List<HighlightedBlock> highlightedBlocks = new ArrayList<>();
+            boolean collectHighlights = highlightRules != null && !highlightRules.isEmpty();
             Map<BlockState, Boolean> blockEntityRendererCache = new HashMap<>();
             Map<BlockState, net.minecraft.client.renderer.block.dispatch.BlockStateModel> blockModelCache = new HashMap<>();
             long total = Math.max(1L, totalVolume(schematic.getAreas().values()));
@@ -3173,6 +3520,24 @@ public final class QuickLitematicaPreview3D {
                         recordBlockEntity(blockStates, blockEntities, blockEntityRendererCache, view, state, schematicBlockEntities, pos, renderPos, bounds);
                         renderFluidIfPresent(collector, fluidRenderer, simulationView, state, simulationPos, renderPos);
                         renderBlockModel(collector, blockRenderer, simulationView, state, simulationPos, renderPos, pos, blockModelCache);
+                        if (collectHighlights && highlightedBlocks.size() < MAX_HIGHLIGHTED_BLOCKS) {
+                            String blockId = BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString();
+                            Integer hlColor = BlockHighlightSupport.matchColor(highlightRules, blockId);
+                            if (hlColor != null) {
+                                BlockPos immutableRenderPos = renderPos.immutable();
+                                highlightedBlocks.add(new HighlightedBlock(immutableRenderPos, pos.immutable(), state, hlColor));
+                                if (!state.getFluidState().isEmpty()) {
+                                    recordDynamicBlockState(blockStates, state, immutableRenderPos);
+                                    for (Direction direction : Direction.values()) {
+                                        BlockPos neighborSchematicPos = pos.relative(direction);
+                                        BlockState neighborState = view.getBlockState(neighborSchematicPos);
+                                        if (!neighborState.isAir()) {
+                                            recordDynamicBlockState(blockStates, neighborState, neighborSchematicPos.subtract(bounds.min()));
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     visited++;
@@ -3186,16 +3551,17 @@ public final class QuickLitematicaPreview3D {
             progressSink.set(PROGRESS_MESHING_END);
             List<LayerMesh> layers = collector.toMeshes();
             int vertices = vertexCount(layers);
-            LOGGER.info("QuickCraft preview mesh: {} vertices, {} MiB quantized, {} dynamic states, {} block entities, {} entities",
+            LOGGER.info("QuickCraft preview mesh: {} vertices, {} MiB quantized, {} dynamic states, {} block entities, {} entities, {} highlighted blocks",
                     vertices, (vertices * (long) QUANTIZED_VERTEX_BYTES) / (1024L * 1024L),
-                    blockStates.size(), blockEntities.size(), entities.size());
+                    blockStates.size(), blockEntities.size(), entities.size(), highlightedBlocks.size());
             if (vertices > MAX_UPLOAD_VERTICES
                     || blockStates.size() > MAX_DYNAMIC_BLOCK_STATES
                     || blockEntities.size() > MAX_DYNAMIC_BLOCK_ENTITIES
                     || entities.size() > MAX_DYNAMIC_ENTITIES) {
                 throw new PreviewTooLargeException();
             }
-            return new MeshData(layers, new ArrayList<>(blockStates.values()), blockEntities, entities, bounds.sizeX(), bounds.sizeY(), bounds.sizeZ());
+            return new MeshData(layers, new ArrayList<>(blockStates.values()), blockEntities, entities,
+                    highlightedBlocks, bounds.sizeX(), bounds.sizeY(), bounds.sizeZ());
         }
 
         private static int vertexCount(List<LayerMesh> layers) {
@@ -3719,11 +4085,15 @@ public final class QuickLitematicaPreview3D {
         }
     }
 
+    private record HighlightedBlock(BlockPos renderPos, BlockPos sourcePos, BlockState state, int color) {}
+
     private static final class MeshData {
         private List<LayerMesh> layers;
         private final List<BlockStateData> blockStates;
         private final List<BlockEntityData> blockEntities;
         private final List<EntityData> entities;
+        private final List<HighlightedBlock> highlightedBlocks;
+        private final Map<BlockPos, Integer> highlightColorByPos;
         private final int sizeX;
         private final int sizeY;
         private final int sizeZ;
@@ -3732,10 +4102,25 @@ public final class QuickLitematicaPreview3D {
         private DynamicScene dynamicScene;
 
         private MeshData(List<LayerMesh> layers, List<BlockStateData> blockStates, List<BlockEntityData> blockEntities, List<EntityData> entities, int sizeX, int sizeY, int sizeZ) {
+            this(layers, blockStates, blockEntities, entities, List.of(), sizeX, sizeY, sizeZ);
+        }
+
+        private MeshData(List<LayerMesh> layers, List<BlockStateData> blockStates, List<BlockEntityData> blockEntities,
+                         List<EntityData> entities, List<HighlightedBlock> highlightedBlocks, int sizeX, int sizeY, int sizeZ) {
             this.layers = layers;
             this.blockStates = List.copyOf(blockStates);
             this.blockEntities = List.copyOf(blockEntities);
             this.entities = List.copyOf(entities);
+            this.highlightedBlocks = highlightedBlocks == null ? List.of() : List.copyOf(highlightedBlocks);
+            if (this.highlightedBlocks.isEmpty()) {
+                this.highlightColorByPos = Map.of();
+            } else {
+                Map<BlockPos, Integer> colors = new HashMap<>();
+                for (HighlightedBlock hb : this.highlightedBlocks) {
+                    colors.put(hb.renderPos(), hb.color());
+                }
+                this.highlightColorByPos = Map.copyOf(colors);
+            }
             this.sizeX = sizeX;
             this.sizeY = sizeY;
             this.sizeZ = sizeZ;
@@ -3795,6 +4180,23 @@ public final class QuickLitematicaPreview3D {
 
         private boolean hasDynamicContent() {
             return !this.blockEntities.isEmpty() || !this.entities.isEmpty();
+        }
+
+        private boolean hasHighlights() {
+            return !this.highlightedBlocks.isEmpty();
+        }
+
+        private boolean needsFeatureFrame() {
+            return this.hasDynamicContent() || this.hasHighlights();
+        }
+
+        private List<HighlightedBlock> highlightedBlocks() {
+            return this.highlightedBlocks;
+        }
+
+        @Nullable
+        private Integer highlightColorAt(BlockPos renderPos) {
+            return this.highlightColorByPos.get(renderPos);
         }
 
         private float scaleFactor(int previewSize, int screenHeight) {
@@ -3876,7 +4278,11 @@ public final class QuickLitematicaPreview3D {
         }
 
         private void closeDynamic() {
+            DynamicScene scene = this.dynamicScene;
             this.dynamicScene = null;
+            if (scene != null) {
+                scene.close();
+            }
         }
     }
 
@@ -4105,6 +4511,279 @@ public final class QuickLitematicaPreview3D {
         private DynamicScene(Map<BlockPos, BlockEntity> blockEntities, List<RenderedEntity> entities) {
             this(null, blockEntities, entities);
         }
+
+        private void close() {
+            for (RenderedEntity rendered : this.entities) {
+                try {
+                    rendered.entity().discard();
+                } catch (Throwable ignored) {
+                }
+            }
+            for (BlockEntity blockEntity : this.blockEntities.values()) {
+                try {
+                    blockEntity.setRemoved();
+                } catch (Throwable ignored) {
+                }
+            }
+            if (this.world != null) {
+                this.world.clear();
+            }
+        }
+    }
+
+    private static final class SharedDynamicRenderer {
+        @Nullable
+        private static RenderBuffers renderBuffers;
+        @Nullable
+        private static FeatureRenderDispatcher dispatcher;
+        @Nullable
+        private static Object modelManagerRef;
+        @Nullable
+        private static Object atlasManagerRef;
+
+        private static FeatureRenderDispatcher acquire(Minecraft client) {
+            var models = client.getModelManager();
+            var atlases = client.getAtlasManager();
+            if (dispatcher == null || modelManagerRef != models || atlasManagerRef != atlases) {
+                closeAll();
+                renderBuffers = new RenderBuffers(1);
+                dispatcher = new FeatureRenderDispatcher(
+                        renderBuffers,
+                        models,
+                        atlases,
+                        client.font,
+                        client.gameRenderer.gameRenderState()
+                );
+                modelManagerRef = models;
+                atlasManagerRef = atlases;
+            }
+            return dispatcher;
+        }
+
+        private static void endFrame() {
+            if (renderBuffers != null) {
+                try {
+                    renderBuffers.endFrame();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+
+        private static void closeAll() {
+            FeatureRenderDispatcher oldDispatcher = dispatcher;
+            RenderBuffers oldBuffers = renderBuffers;
+            dispatcher = null;
+            renderBuffers = null;
+            modelManagerRef = null;
+            atlasManagerRef = null;
+            if (oldDispatcher != null) {
+                try { oldDispatcher.close(); } catch (Exception ignored) {}
+            }
+            if (oldBuffers != null) {
+                try { oldBuffers.close(); } catch (Exception ignored) {}
+            }
+        }
+    }
+
+    private static final class SharedSnapshotPool {
+        @Nullable
+        private static RenderTarget pooledTarget;
+        private static boolean targetInUse;
+        @Nullable
+        private static RenderTarget pooledOutlineTarget;
+        private static boolean outlineTargetInUse;
+        @Nullable
+        private static GpuBuffer pooledReadBuffer;
+        private static int pooledReadBytes;
+        private static boolean readBufferInUse;
+        @Nullable
+        private static GpuBuffer pooledOutlineReadBuffer;
+        private static int pooledOutlineReadBytes;
+        private static boolean outlineReadBufferInUse;
+
+        private static RenderTarget acquireTarget(String label, int width, int height) {
+            if (!targetInUse && pooledTarget != null && pooledTarget.width == width && pooledTarget.height == height) {
+                targetInUse = true;
+                return pooledTarget;
+            }
+            if (!targetInUse && pooledTarget != null) {
+                pooledTarget.destroyBuffers();
+                pooledTarget = null;
+            }
+            RenderTarget target = new TextureTarget(label, width, height, GpuFormat.RGBA8_UNORM, GpuFormat.D32_FLOAT);
+            if (!targetInUse) {
+                pooledTarget = target;
+                targetInUse = true;
+            }
+            return target;
+        }
+
+        private static void releaseTarget(RenderTarget target, boolean destroy) {
+            Runnable task = () -> {
+                if (target == pooledTarget) {
+                    targetInUse = false;
+                    if (destroy) {
+                        pooledTarget.destroyBuffers();
+                        pooledTarget = null;
+                    }
+                    return;
+                }
+                target.destroyBuffers();
+            };
+            runOnRenderThread(task);
+        }
+
+        private static RenderTarget acquireOutlineTarget(String label, int width, int height) {
+            if (!outlineTargetInUse && pooledOutlineTarget != null
+                    && pooledOutlineTarget.width == width && pooledOutlineTarget.height == height) {
+                outlineTargetInUse = true;
+                return pooledOutlineTarget;
+            }
+            if (!outlineTargetInUse && pooledOutlineTarget != null) {
+                pooledOutlineTarget.destroyBuffers();
+                pooledOutlineTarget = null;
+            }
+            RenderTarget target = new TextureTarget(label, width, height, GpuFormat.RGBA8_UNORM, null);
+            if (!outlineTargetInUse) {
+                pooledOutlineTarget = target;
+                outlineTargetInUse = true;
+            }
+            return target;
+        }
+
+        private static void releaseOutlineTarget(RenderTarget target, boolean destroy) {
+            Runnable task = () -> {
+                if (target == pooledOutlineTarget) {
+                    outlineTargetInUse = false;
+                    if (destroy) {
+                        pooledOutlineTarget.destroyBuffers();
+                        pooledOutlineTarget = null;
+                    }
+                    return;
+                }
+                target.destroyBuffers();
+            };
+            runOnRenderThread(task);
+        }
+
+        private static GpuBuffer acquireReadbackBuffer(int byteSize) {
+            if (!readBufferInUse && pooledReadBuffer != null && !pooledReadBuffer.isClosed() && pooledReadBytes == byteSize) {
+                readBufferInUse = true;
+                return pooledReadBuffer;
+            }
+            if (!readBufferInUse && pooledReadBuffer != null) {
+                if (!pooledReadBuffer.isClosed()) {
+                    pooledReadBuffer.close();
+                }
+                pooledReadBuffer = null;
+                pooledReadBytes = 0;
+            }
+            GpuBuffer buffer = RenderSystem.getDevice().createBuffer(
+                    () -> "QuickCraft PNG readback",
+                    GpuBuffer.USAGE_MAP_READ | GpuBuffer.USAGE_COPY_DST,
+                    byteSize
+            );
+            if (!readBufferInUse) {
+                pooledReadBuffer = buffer;
+                pooledReadBytes = byteSize;
+                readBufferInUse = true;
+            }
+            return buffer;
+        }
+
+        private static void releaseReadbackBuffer(GpuBuffer buffer) {
+            Runnable task = () -> {
+                if (buffer == pooledReadBuffer) {
+                    readBufferInUse = false;
+                    if (pooledReadBuffer.isClosed()) {
+                        pooledReadBuffer = null;
+                        pooledReadBytes = 0;
+                    }
+                    return;
+                }
+                if (!buffer.isClosed()) {
+                    buffer.close();
+                }
+            };
+            runOnRenderThread(task);
+        }
+
+        private static GpuBuffer acquireOutlineReadbackBuffer(int byteSize) {
+            if (!outlineReadBufferInUse && pooledOutlineReadBuffer != null
+                    && !pooledOutlineReadBuffer.isClosed() && pooledOutlineReadBytes == byteSize) {
+                outlineReadBufferInUse = true;
+                return pooledOutlineReadBuffer;
+            }
+            if (!outlineReadBufferInUse && pooledOutlineReadBuffer != null) {
+                if (!pooledOutlineReadBuffer.isClosed()) {
+                    pooledOutlineReadBuffer.close();
+                }
+                pooledOutlineReadBuffer = null;
+                pooledOutlineReadBytes = 0;
+            }
+            GpuBuffer buffer = RenderSystem.getDevice().createBuffer(
+                    () -> "QuickCraft PNG outline readback",
+                    GpuBuffer.USAGE_MAP_READ | GpuBuffer.USAGE_COPY_DST,
+                    byteSize
+            );
+            if (!outlineReadBufferInUse) {
+                pooledOutlineReadBuffer = buffer;
+                pooledOutlineReadBytes = byteSize;
+                outlineReadBufferInUse = true;
+            }
+            return buffer;
+        }
+
+        private static void releaseOutlineReadbackBuffer(GpuBuffer buffer) {
+            Runnable task = () -> {
+                if (buffer == pooledOutlineReadBuffer) {
+                    outlineReadBufferInUse = false;
+                    if (pooledOutlineReadBuffer.isClosed()) {
+                        pooledOutlineReadBuffer = null;
+                        pooledOutlineReadBytes = 0;
+                    }
+                    return;
+                }
+                if (!buffer.isClosed()) {
+                    buffer.close();
+                }
+            };
+            runOnRenderThread(task);
+        }
+
+        private static void releaseAll() {
+            if (!targetInUse && pooledTarget != null) {
+                pooledTarget.destroyBuffers();
+                pooledTarget = null;
+            }
+            if (!outlineTargetInUse && pooledOutlineTarget != null) {
+                pooledOutlineTarget.destroyBuffers();
+                pooledOutlineTarget = null;
+            }
+            if (!readBufferInUse && pooledReadBuffer != null) {
+                if (!pooledReadBuffer.isClosed()) {
+                    pooledReadBuffer.close();
+                }
+                pooledReadBuffer = null;
+                pooledReadBytes = 0;
+            }
+            if (!outlineReadBufferInUse && pooledOutlineReadBuffer != null) {
+                if (!pooledOutlineReadBuffer.isClosed()) {
+                    pooledOutlineReadBuffer.close();
+                }
+                pooledOutlineReadBuffer = null;
+                pooledOutlineReadBytes = 0;
+            }
+        }
+
+        private static void runOnRenderThread(Runnable task) {
+            Minecraft client = Minecraft.getInstance();
+            if (client == null || client.isSameThread()) {
+                task.run();
+            } else {
+                client.execute(task);
+            }
+        }
     }
 
     private static BlockPos simulationBlockPos(int x, int y, int z) {
@@ -4281,6 +4960,8 @@ public final class QuickLitematicaPreview3D {
     }
 
     private static final class DummyWorld extends WorldSchematic {
+        @Nullable
+        private static WorldRendererSchematic sharedWorldRenderer;
         private Map<BlockPos, BlockState> blockStates = Map.of();
         private Map<BlockPos, BlockEntity> blockEntities = Map.of();
 
@@ -4289,7 +4970,15 @@ public final class QuickLitematicaPreview3D {
         }
 
         private static DummyWorld fromWorld(ClientLevel world) {
-            return new DummyWorld(world.getLevelData(), world.registryAccess(), world.dimensionTypeRegistration(), new WorldRendererSchematic(Minecraft.getInstance()));
+            if (sharedWorldRenderer == null) {
+                sharedWorldRenderer = new WorldRendererSchematic(Minecraft.getInstance());
+            }
+            return new DummyWorld(world.getLevelData(), world.registryAccess(), world.dimensionTypeRegistration(), sharedWorldRenderer);
+        }
+
+        private void clear() {
+            this.blockStates = Map.of();
+            this.blockEntities = Map.of();
         }
 
         private void setBlockStates(Map<BlockPos, BlockState> blockStates) {

@@ -7,7 +7,9 @@
     "RenderSetupAccessor",
     "RenderTypePreviewMixin",
     "HeadlessMalilibMessageMixin",
-    "LitematicaBlockEntityConversionMixin"
+    "LitematicaBlockEntityConversionMixin",
+    "HeadlessSoundMixin",
+    "HeadlessRealmsMixin"
   ],
   "injectors": { "defaultRequire": 1 }
 }

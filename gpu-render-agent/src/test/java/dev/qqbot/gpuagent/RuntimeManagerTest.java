@@ -76,14 +76,17 @@ final class RuntimeManagerTest {
         var noGpuEnv = new java.util.HashMap<String, String>();
         RuntimeManager.configureRenderEnvironment(noGpuEnv, "Linux", false);
         assertEquals("1", noGpuEnv.get("LIBGL_ALWAYS_SOFTWARE"));
+        assertEquals("2", noGpuEnv.get("MALLOC_ARENA_MAX"));
 
-        var explicitEnv = new java.util.HashMap<>(java.util.Map.of("LIBGL_ALWAYS_SOFTWARE", "0"));
+        var explicitEnv = new java.util.HashMap<>(java.util.Map.of("LIBGL_ALWAYS_SOFTWARE", "0", "MALLOC_ARENA_MAX", "4"));
         RuntimeManager.configureRenderEnvironment(explicitEnv, "Linux", false);
         assertEquals("0", explicitEnv.get("LIBGL_ALWAYS_SOFTWARE"));
+        assertEquals("4", explicitEnv.get("MALLOC_ARENA_MAX"));
 
         var gpuEnv = new java.util.HashMap<String, String>();
         RuntimeManager.configureRenderEnvironment(gpuEnv, "Linux", true);
         assertFalse(gpuEnv.containsKey("LIBGL_ALWAYS_SOFTWARE"));
+        assertEquals("2", gpuEnv.get("MALLOC_ARENA_MAX"));
 
         var winEnv = new java.util.HashMap<String, String>();
         RuntimeManager.configureRenderEnvironment(winEnv, "Windows 11", false);

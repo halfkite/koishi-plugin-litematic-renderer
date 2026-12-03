@@ -280,8 +280,8 @@
       <!-- 1. 概览 -->
       <section id="status" class="view active">
         <div class="kpi-grid">
-          <div class="kpi"><div class="k">运行时</div><div class="v accent" id="runtimeReady">-</div></div>
-          <div class="kpi"><div class="k">渲染设备</div><div class="v" id="gpu">-</div></div>
+          <div class="kpi"><div class="k">渲染引擎</div><div class="v accent" id="runtimeReady">-</div></div>
+          <div class="kpi"><div class="k">运行模式</div><div class="v" id="gpu">-</div></div>
           <div class="kpi"><div class="k">队列</div><div class="v" id="queue">0</div></div>
           <div class="kpi"><div class="k">内存占用</div><div class="v" id="memoryUsage">-</div></div>
           <div class="kpi"><div class="k">当前任务</div><div class="v" id="currentFile">无</div></div>
@@ -319,6 +319,14 @@
               <h2>渲染引擎与输出</h2>
             </div>
             <div class="grid wide">
+              <label class="field">
+                <span>渲染引擎策略</span>
+                <select id="renderEngine">
+                  <option value="auto">智能双引擎（纯净方块内置 / 含实体用客户端）</option>
+                  <option value="client">优先 MC 客户端（全实体原版还原）</option>
+                  <option value="standalone">仅内置平滑光照（零客户端秒出图）</option>
+                </select>
+              </label>
               <label class="field"><span>默认宽度</span><input id="renderWidth" type="number" min="64" max="4096"></label>
               <label class="field"><span>默认高度</span><input id="renderHeight" type="number" min="64" max="4096"></label>
               <label class="field">
@@ -351,7 +359,47 @@
               <label class="field"><span>时长 (1-60 秒)</span><input id="videoDurationSeconds" type="number" min="1" max="60"></label>
               <label class="field"><span>帧率 (1-60 FPS)</span><input id="videoFramesPerSecond" type="number" min="1" max="60"></label>
             </div>
-            <p class="hint">仅 MP4 导出需要 GPU 支持和 FFmpeg；普通渲染不要求 GPU。</p>
+            <p class="hint">仅 MP4 导出需要 GPU 支持和 FFmpeg；图片渲染无需 Minecraft 客户端和独立显卡。</p>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-hd">
+            <h2>方块高亮与整体轮廓发光（参考 halfmasa）</h2>
+            <div class="row">
+              <span class="badge ok">默认白色 #FFFFFF</span>
+              <button type="button" class="xs" id="addHighlightRule">+ 添加方块规则</button>
+            </div>
+          </div>
+          <div class="checks" style="margin-top:0">
+            <label class="chk"><input id="blockHighlightEnabled" type="checkbox"><span>启用轮廓发光高亮</span></label>
+            <label class="row" style="gap:5px">
+              <span class="muted">高亮模式</span>
+              <select id="blockHighlightMode" style="width:auto;min-width:210px">
+                <option value="all">整体轮廓发光（推荐，默认白色辉光）</option>
+                <option value="rules">指定方块穿墙发光（按方块 ID / 通配符）</option>
+              </select>
+            </label>
+            <label class="row" style="gap:5px">
+              <span class="muted">默认高亮颜色</span>
+              <input id="blockHighlightDefaultPicker" type="color" value="#ffffff" style="width:34px;padding:1px">
+              <input id="blockHighlightDefaultColor" value="#FFFFFF" placeholder="#FFFFFF" style="width:92px;font-family:ui-monospace,Consolas,monospace">
+            </label>
+            <button type="button" class="xs" id="resetHighlightDefaultWhite">重置白色</button>
+            <label class="row" style="gap:5px">
+              <span class="muted">轮廓粗细 (0.5-5.0)</span>
+              <input id="blockHighlightThickness" type="number" min="0.5" max="5" step="0.5" value="1.0" style="width:72px">
+            </label>
+            <label class="row" style="gap:5px">
+              <span class="muted">外发光扩散 (0-20)</span>
+              <input id="blockHighlightSpread" type="number" min="0" max="20" step="0.5" value="3.0" style="width:72px">
+            </label>
+          </div>
+          <p class="hint" id="blockHighlightAllHint">「整体轮廓发光」会为整张投影建筑（含所有方块、箱子与实体）的外轮廓添加细腻实线核心与紧凑外扩发光；可通过「轮廓粗细」与「外发光扩散（0 = 仅实线轮廓）」微调范围。</p>
+          <datalist id="mcBlockIdList"></datalist>
+          <div id="blockHighlightRulesWrap" class="hidden">
+            <div id="blockHighlightRulesList" style="margin-top:8px"></div>
+            <p class="hint">支持完整 ID（如 <code>minecraft:observer</code>）、简写（<code>observer</code>）和通配符（<code>*_shulker_box</code>、<code>*chest*</code>）。留空规则颜色将继承默认白色高亮；修改后保存即时生效。</p>
           </div>
         </div>
 
@@ -365,12 +413,14 @@
             <label class="field"><span>窗口内允许文件数</span><input id="userRenderMaxFiles" type="number" min="1" max="10000"></label>
             <label class="field"><span>空闲关闭客户端 (ms)</span><input id="renderIdleStopMillis" type="number" min="0"></label>
             <label class="field"><span>并行客户端 (1-4)</span><input id="maxConcurrentRenders" type="number" min="1" max="4"></label>
+            <label class="field"><span>客户端堆上限 (MB)</span><input id="runtimeMaxHeapMb" type="number" min="1024" max="16384" step="128"></label>
             <label class="field"><span>MC 内存回收阈值 (GB)</span><input id="memoryRestartGb" type="number" min="0" step="0.1"></label>
             <label class="field"><span>每客户端任务回收数</span><input id="runtimeRecycleAfterTasks" type="number" min="0" max="1000000"></label>
             <label class="field"><span>队列投影内存上限 (MB)</span><input id="maxQueuedRequestMb" type="number" min="0" step="1"></label>
             <label class="field"><span>单请求上限 (MB)</span><input id="maxRequestMb" type="number" min="1" step="1"></label>
           </div>
           <div class="checks">
+            <label class="chk"><input id="aotCacheEnabled" type="checkbox"><span>启用 Java AOT 启动加速</span></label>
             <label class="chk"><input id="userRenderLimitEnabled" type="checkbox"><span>启用单人 CD 限流</span></label>
             <span class="muted">内存阈值 / 任务回收数 / 队列上限 / 空闲关闭填 0 表示关闭对应限制。</span>
           </div>
@@ -482,17 +532,17 @@
           </div>
 
           <div class="card">
-            <div class="card-hd"><h2>Minecraft 26.3 客户端与 Java</h2></div>
+            <div class="card-hd"><h2>基础材质与 Java（可选）</h2></div>
             <div class="grid">
-              <label class="field span-full"><span>本地 Minecraft 26.3 客户端 JAR 路径</span><input id="localMinecraftClientPath" placeholder="留空自动从官方地址下载"></label>
+              <label class="field span-full"><span>自定义原版材质包 / MC 客户端 JAR 路径（可选）</span><input id="localMinecraftClientPath" placeholder="留空使用内置原版材质包（免客户端）"></label>
               <label class="field span-full"><span>Java 可执行文件路径</span><input id="javaPath" placeholder="留空自动检测（修改需重启）"></label>
             </div>
             <div class="divider"></div>
             <div class="row">
-              <input id="runtimeClientFile" type="file" accept=".jar" class="grow">
-              <button type="button" id="uploadRuntimeClient">上传导入 JAR</button>
+              <input id="runtimeClientFile" type="file" accept=".jar,.zip" class="grow">
+              <button type="button" id="uploadRuntimeClient">上传导入 JAR / ZIP</button>
             </div>
-            <p class="hint">上传本地 Minecraft 26.3 客户端 JAR 可跳过官方下载；准备进度可在「概览」页查看。</p>
+            <p class="hint">已内置原版方块与实体材质（免下载客户端）；如需覆盖基础原版纹理，可上传自定义材质包 ZIP 或 MC 客户端 JAR。</p>
           </div>
         </div>
       </section>
@@ -781,6 +831,7 @@
           + '<label class="chk"><input data-field="replyAndMention" type="checkbox"' + checked(p.replyAndMention) + '><span>引用并 @ 发送者</span></label>'
           + '<label class="chk"><input data-field="showViewTitles" type="checkbox"' + checked(p.showViewTitles) + '><span>显示视角标题</span></label>'
           + '<label class="chk"><input data-field="successNotice" type="checkbox"' + checked(p.successNotice) + '><span>发送成功提示</span></label>'
+          + '<label class="chk"><input data-field="compressOversizedCollage" type="checkbox"' + checked(p.compressOversizedCollage === undefined || p.compressOversizedCollage === null ? !onebot : p.compressOversizedCollage) + '><span>拼图 &gt; 9.8MB 自动压缩（官方 QQ 默认开启）</span></label>'
           + '<label class="chk"><input data-field="groupWhitelistEnabled" type="checkbox"' + checked(p.groupWhitelistEnabled) + '><span>启用群白名单</span></label>'
           + '<label class="chk"><input data-field="groupBlacklistEnabled" type="checkbox"' + checked(p.groupBlacklistEnabled) + '><span>启用群黑名单</span></label>'
           + '</div>'
@@ -794,6 +845,8 @@
         const card = sel.closest('.account-card');
         card.querySelector('[data-type-fields="official"]').classList.toggle('hidden', sel.value !== 'official');
         card.querySelector('[data-type-fields="onebot"]').classList.toggle('hidden', sel.value !== 'onebot');
+        const compressChk = card.querySelector('[data-field="compressOversizedCollage"]');
+        if (compressChk) compressChk.checked = sel.value === 'official';
       }));
       $('accountEditor').querySelectorAll('[data-account-action]').forEach(btn => btn.addEventListener('click', () => {
         const idx = Number(btn.closest('.account-card').dataset.accountIndex);
@@ -951,11 +1004,69 @@
       }));
     }
 
+    function normalizeHexUi(v, fallback = '#FFFFFF') {
+      const m = String(v || '').trim().match(/^#?([0-9a-fA-F]{6})$/);
+      return m ? '#' + m[1].toUpperCase() : fallback;
+    }
+
+    async function ensureBlockCatalog() {
+      if (state.blockCatalogLoaded) return;
+      state.blockCatalogLoaded = true;
+      try {
+        const res = await api('/api/blocks');
+        const list = $('mcBlockIdList');
+        if (list && Array.isArray(res.blocks)) {
+          list.innerHTML = res.blocks.map(id => '<option value="' + esc(id) + '"></option>').join('');
+        }
+      } catch (_) {
+        state.blockCatalogLoaded = false;
+      }
+    }
+
+    function highlightRuleRowHtml(rule = {}) {
+      const defaultHex = normalizeHexUi($('blockHighlightDefaultColor')?.value, '#FFFFFF');
+      const customHex = rule.color ? normalizeHexUi(rule.color, '') : '';
+      const pickerHex = customHex || defaultHex;
+      const enabled = rule.enabled !== false;
+      return '<div class="list-row hl-row">'
+        + '<label class="chk"><input data-hl-enabled type="checkbox"' + checked(enabled) + '><span>启用</span></label>'
+        + '<input data-hl-id class="grow" list="mcBlockIdList" placeholder="如 minecraft:observer / observer / *_shulker_box" value="' + esc(rule.blockId || '') + '">'
+        + '<input data-hl-picker type="color" value="' + esc(pickerHex) + '" style="width:34px;padding:1px">'
+        + '<input data-hl-color placeholder="默认(' + esc(defaultHex) + ')" value="' + esc(customHex) + '" style="width:112px;font-family:ui-monospace,Consolas,monospace">'
+        + '<button type="button" class="xs" data-hl-action="inherit">默认</button>'
+        + '<button type="button" class="xs danger" data-hl-action="delete">删</button>'
+        + '</div>';
+    }
+
+    function syncHighlightModeVisibility() {
+      const rulesMode = $('blockHighlightMode').value === 'rules';
+      $('blockHighlightRulesWrap').classList.toggle('hidden', !rulesMode);
+      $('blockHighlightAllHint').classList.toggle('hidden', rulesMode);
+      $('addHighlightRule').classList.toggle('hidden', !rulesMode);
+    }
+
+    function renderHighlightRulesEditor() {
+      const rules = Array.isArray(state.config.blockHighlightRules) ? state.config.blockHighlightRules : [];
+      $('blockHighlightRulesList').innerHTML = rules.length
+        ? rules.map(r => highlightRuleRowHtml(r || {})).join('')
+        : '<p class="hint">暂无高亮规则。点击右上角「+ 添加方块规则」，可只填方块 ID 即默认白色高亮。</p>';
+      syncHighlightModeVisibility();
+      ensureBlockCatalog();
+    }
+
+    function readHighlightRules() {
+      return [...document.querySelectorAll('#blockHighlightRulesList .hl-row')].map(row => ({
+        blockId: row.querySelector('[data-hl-id]').value.trim(),
+        color: normalizeHexUi(row.querySelector('[data-hl-color]').value, ''),
+        enabled: row.querySelector('[data-hl-enabled]').checked
+      })).filter(r => r.blockId);
+    }
+
     const DIRECT_FIELDS = [
       'webBindHost', 'webPort', 'listenHost', 'listenPort', 'cacheDirectory', 'outputDirectory',
       'renderWidth', 'renderHeight', 'ffmpegPath', 'videoWidth', 'videoHeight', 'videoDurationSeconds', 'videoFramesPerSecond',
       'maxFileSizeKb', 'privateMaxFileSizeKb', 'userRenderWindowSeconds', 'userRenderMaxFiles',
-      'renderIdleStopMillis', 'maxConcurrentRenders', 'runtimeRecycleAfterTasks', 'nightVisionLevel',
+      'renderIdleStopMillis', 'maxConcurrentRenders', 'runtimeMaxHeapMb', 'runtimeRecycleAfterTasks', 'nightVisionLevel',
       'projectionSearchResultLimit', 'announcementLegacyIndexPath',
       'cloudWebSocketUrl', 'agentId', 'javaPath', 'localMinecraftClientPath', 'maxClockSkewSeconds', 'webUsername'
     ];
@@ -966,7 +1077,7 @@
     ];
 
     const BOOL_FIELDS = [
-      'webEnabled', 'cloudEnabled', 'localMergeEnabled', 'nightVisionEnabled',
+      'webEnabled', 'cloudEnabled', 'localMergeEnabled', 'nightVisionEnabled', 'blockHighlightEnabled',
       'cacheKeepProjections', 'exportKeepHashDirectories', 'startWithWindows', 'minimizeToTray'
     ];
 
@@ -987,10 +1098,18 @@
       $('maxQueuedRequestMb').value = Math.max(0, Math.round((Number(c.maxQueuedRequestBytes ?? 536870912) / 1048576) * 10) / 10);
       $('memoryRestartGb').value = Math.max(0, Math.round((Number(c.memoryRestartThresholdBytes || 0) / 1073741824) * 10) / 10);
       $('webSessionHours').value = Math.max(0.083, Math.round((Number(c.webSessionTimeoutMillis || 43200000) / 3600000) * 10) / 10);
+      $('renderEngine').value = ['auto', 'client', 'standalone'].includes(c.renderEngine) ? c.renderEngine : 'auto';
+      $('blockHighlightMode').value = c.blockHighlightMode === 'rules' ? 'rules' : 'all';
+      $('blockHighlightDefaultColor').value = normalizeHexUi(c.blockHighlightDefaultColor, '#FFFFFF');
+      $('blockHighlightDefaultPicker').value = $('blockHighlightDefaultColor').value;
+      $('blockHighlightThickness').value = Number(c.blockHighlightThickness ?? 1.0);
+      $('blockHighlightSpread').value = Number(c.blockHighlightSpread ?? 3.0);
+      $('aotCacheEnabled').checked = c.aotCacheEnabled !== false;
       $('cloudMergeLayout').value = ['horizontal', 'vertical', 'separate'].includes(c.cloudMergeLayout) ? c.cloudMergeLayout : 'horizontal';
       $('metadataFormat').value = ['full', 'compact', 'image'].includes(c.metadataFormat) ? c.metadataFormat : 'full';
       META_CHECK_FIELDS.forEach(id => { $(id).checked = c[id] !== false; });
       BOOL_FIELDS.forEach(id => { $(id).checked = !!c[id]; });
+      renderHighlightRulesEditor();
       renderAccountEditor();
       renderViewEditor();
       renderPackEditor();
@@ -1017,6 +1136,13 @@
       next.maxQueuedRequestBytes = Math.round(Math.max(0, Number($('maxQueuedRequestMb').value)) * 1048576);
       next.memoryRestartThresholdBytes = Math.round(Math.max(0, Number($('memoryRestartGb').value)) * 1073741824);
       next.webSessionTimeoutMillis = Math.round(Math.max(0.083, Number($('webSessionHours').value)) * 3600000);
+      next.renderEngine = $('renderEngine').value;
+      next.blockHighlightMode = $('blockHighlightMode').value === 'rules' ? 'rules' : 'all';
+      next.blockHighlightDefaultColor = normalizeHexUi($('blockHighlightDefaultColor').value, '#FFFFFF');
+      next.blockHighlightThickness = Number($('blockHighlightThickness').value);
+      next.blockHighlightSpread = Number($('blockHighlightSpread').value);
+      next.blockHighlightRules = readHighlightRules();
+      next.aotCacheEnabled = $('aotCacheEnabled').checked;
       next.cloudMergeLayout = $('cloudMergeLayout').value;
       next.metadataFormat = $('metadataFormat').value;
       META_CHECK_FIELDS.forEach(id => { next[id] = $(id).checked; });
@@ -1051,13 +1177,13 @@
         $('connection').textContent = '在线';
         $('connection').className = 'badge ok';
 
-        $('runtimeReady').textContent = s.runtimeReady ? (s.stage || '已就绪') : (s.busy ? (s.currentStage || '渲染中') : '待机');
-        $('gpu').textContent = s.gpu || '启动后识别';
+        $('runtimeReady').textContent = s.runtimeReady ? (s.stage || '已就绪（免客户端）') : (s.busy ? (s.currentStage || '渲染中') : '待机');
+        $('gpu').textContent = s.gpu || '内置平滑光照引擎';
 
         $('queue').textContent = (s.queueLength ?? 0) + (s.busy ? '（运行中）' : '') + (s.draining ? ' · 回收中' : '');
         $('currentFile').textContent = s.currentFile || '无';
         $('memoryUsage').textContent = 'Agent ' + formatBytes(s.agentMemoryBytes)
-          + ' / MC ' + formatBytes(s.runtimeMemoryBytes)
+          + (s.runtimeMemoryBytes > 0 ? ' / 子进程 ' + formatBytes(s.runtimeMemoryBytes) : '')
           + (s.memoryRestartThresholdBytes > 0 ? ' (限 ' + formatBytes(s.memoryRestartThresholdBytes) + ')' : '');
 
         const attachmentActive = !!s.attachmentDownloadActive || !!s.attachmentDownloadError;
@@ -1197,6 +1323,56 @@
     $('gotoSecurity').onclick = () => switchTab('system');
     document.querySelectorAll('#mainNav button').forEach(b => b.onclick = () => switchTab(b.dataset.view));
 
+    $('blockHighlightMode').addEventListener('change', () => {
+      syncHighlightModeVisibility();
+      markDirty(true);
+    });
+    $('blockHighlightDefaultPicker').addEventListener('input', event => {
+      $('blockHighlightDefaultColor').value = event.target.value.toUpperCase();
+    });
+    $('blockHighlightDefaultColor').addEventListener('input', event => {
+      const hex = normalizeHexUi(event.target.value, '');
+      if (hex) $('blockHighlightDefaultPicker').value = hex;
+    });
+    $('resetHighlightDefaultWhite').onclick = () => {
+      $('blockHighlightDefaultColor').value = '#FFFFFF';
+      $('blockHighlightDefaultPicker').value = '#FFFFFF';
+      markDirty(true);
+    };
+    $('addHighlightRule').onclick = () => {
+      const list = $('blockHighlightRulesList');
+      const hint = list.querySelector('p.hint');
+      if (hint) hint.remove();
+      list.insertAdjacentHTML('beforeend', highlightRuleRowHtml({ enabled: true }));
+      ensureBlockCatalog();
+      markDirty(true);
+    };
+    $('blockHighlightRulesList').addEventListener('input', event => {
+      const row = event.target.closest('.hl-row');
+      if (!row) return;
+      if (event.target.matches('[data-hl-picker]')) {
+        row.querySelector('[data-hl-color]').value = event.target.value.toUpperCase();
+      } else if (event.target.matches('[data-hl-color]')) {
+        const hex = normalizeHexUi(event.target.value, '');
+        if (hex) row.querySelector('[data-hl-picker]').value = hex;
+      }
+    });
+    $('blockHighlightRulesList').addEventListener('click', event => {
+      const btn = event.target.closest('[data-hl-action]');
+      if (!btn) return;
+      const row = btn.closest('.hl-row');
+      if (btn.dataset.hlAction === 'delete') {
+        row.remove();
+        if (!$('blockHighlightRulesList').querySelector('.hl-row')) {
+          $('blockHighlightRulesList').innerHTML = '<p class="hint">暂无高亮规则。点击右上角「+ 添加方块规则」，可只填方块 ID 即默认白色高亮。</p>';
+        }
+      } else if (btn.dataset.hlAction === 'inherit') {
+        row.querySelector('[data-hl-color]').value = '';
+        row.querySelector('[data-hl-picker]').value = normalizeHexUi($('blockHighlightDefaultColor').value, '#FFFFFF');
+      }
+      markDirty(true);
+    });
+
     $('app').addEventListener('input', event => {
       if (event.target.closest('#logs') || ['newUsername', 'newPassword', 'newPasswordAgain', 'cacheArchiveFile', 'packFile', 'runtimeClientFile'].includes(event.target.id)) return;
       markDirty(true);
@@ -1256,7 +1432,8 @@
         transport: 'forward', webSocketUrl: '', accessToken: '', listenHost: '0.0.0.0', listenPort: 39200, path: '/onebot/v11/ws',
         maxFileSizeKb: 0, privateMaxFileSizeKb: 0, allowPrivateRender: false,
         groupWhitelistEnabled: false, groupWhitelist: [], groupBlacklistEnabled: false, groupBlacklist: [],
-        sendMode: 'combined', imageSendLayout: 'horizontal', replyAndMention: true, showViewTitles: false, successNotice: true
+        sendMode: 'combined', imageSendLayout: 'horizontal', compressOversizedCollage: type !== 'onebot',
+        replyAndMention: true, showViewTitles: false, successNotice: true
       };
       state.config.botProfiles = [...readAccounts(), profile];
       markDirty(true);
@@ -1284,8 +1461,8 @@
       toast('资源包已上传并应用');
       await loadConfig();
     });
-    $('uploadRuntimeClient').onclick = () => uploadFile('runtimeClientFile', 'uploadRuntimeClient', 300 * 1024 * 1024, '.jar', '/api/runtime-client', async () => {
-      toast('客户端已导入，正在后台准备');
+    $('uploadRuntimeClient').onclick = () => uploadFile('runtimeClientFile', 'uploadRuntimeClient', 300 * 1024 * 1024, '.jar/.zip', '/api/runtime-client', async () => {
+      toast('基础材质已导入并生效');
       loadStatus();
     });
     $('importCacheArchive').onclick = () => uploadFile('cacheArchiveFile', 'importCacheArchive', 512 * 1024 * 1024, '.zip', '/api/cache/import', async result => {

@@ -147,7 +147,8 @@ final class CloudConnection implements WebSocket.Listener, AutoCloseable {
                 }
             }
             request = new RenderModels.Request(request.version(), request.id(), request.filename(), views,
-                    request.resourcePackProfile(), request.pluginVersion(), localViewsOverride ? null : request.renderConfigSha256(), request.imageSendLayout());
+                    request.resourcePackProfile(), request.pluginVersion(), localViewsOverride ? null : request.renderConfigSha256(),
+                    request.imageSendLayout(), request.compressOversizedCollage());
             requests.put(request.id(), request);
             // 捕获来源信息（群号/发送人），渲染完成后写入缓存记录
             String sourceGroup = task.has("sourceGroup") && !task.get("sourceGroup").isJsonNull() ? task.get("sourceGroup").getAsString() : null;
@@ -182,6 +183,14 @@ final class CloudConnection implements WebSocket.Listener, AutoCloseable {
             debug("云端结果发送模式：" + imageSendLayout + "，拼接=" + mergeImages);
             if (mergeImages && images.size() >= 2 && request != null && !request.views().isEmpty()) {
                 MergedPng merged = mergeImages(images, request.views().get(0), imageSendLayout);
+                if (merged != null && Boolean.TRUE.equals(request.compressOversizedCollage())
+                        && merged.bytes().length > ImageCollageCompressor.OFFICIAL_QQ_TARGET_BYTES) {
+                    ImageCollageCompressor.CompressedImage compressed = ImageCollageCompressor.compressPngToLimit(
+                            merged.bytes(), ImageCollageCompressor.OFFICIAL_QQ_TARGET_BYTES);
+                    debug("云端合并图大于 9.8MB（" + merged.bytes().length + " 字节），已压缩 PNG 至 "
+                            + compressed.bytes().length + " 字节");
+                    merged = new MergedPng(compressed.bytes(), compressed.width(), compressed.height());
+                }
                 if (merged != null && merged.bytes().length <= MAX_MERGED_IMAGE_BYTES) {
                     sendBinary(Protocol.binary("image", taskId, "merged", "merged.png", merged.width(), merged.height(), merged.bytes()));
                     debug("已发送合并图 merged.png (" + images.size() + " 张源图，" + mergeLayout(imageSendLayout) + ")");
@@ -285,18 +294,15 @@ final class CloudConnection implements WebSocket.Listener, AutoCloseable {
 
     private JsonObject capabilities() {
         JsonObject value = new JsonObject(); value.addProperty("rendererVersion", Main.VERSION);
-        value.addProperty("minecraftVersion", RuntimeInstaller.MINECRAFT_VERSION);
+        value.addProperty("minecraftVersion", "built-in-26.2");
         value.addProperty("nightVisionEnabled", config.nightVisionEnabled);
         value.addProperty("nightVisionLevel", Math.max(1, Math.min(15, config.nightVisionLevel)));
-        value.addProperty("lightingProfile", "top-light-v3-per-view-brightness-v2-bottom-base-150-v1-dynamic-fullbright-sim-y64-smart-fill-v5-no-beacon-beams-v1");
+        value.addProperty("lightingProfile", "smooth-lighting-clientless-v1-top-light-v3-per-view-brightness-v2-smart-fill-v5-no-beacon-beams-v1");
         value.addProperty("localViewsFingerprint", localViewsFingerprint());
         value.addProperty("cloudMergeLayout", mergeLayout(config.cloudMergeLayout));
-        RenderModels.RuntimeStatus status = renderer.runtime().currentStatus();
-        value.addProperty("maxTextureSize", status == null ? 0 : status.maxTextureSize());
-        if (status != null) {
-            value.addProperty("gpu", status.gpu());
-            value.addProperty("resourcePackFingerprint", status.resourcePackFingerprint());
-        }
+        value.addProperty("maxTextureSize", 4096);
+        value.addProperty("gpu", "内置平滑光照引擎（免客户端）");
+        value.addProperty("resourcePackFingerprint", new CacheStore(Main.defaultDataRoot(), config, message -> {}, false).resourcePackFingerprint());
         return value;
     }
 
