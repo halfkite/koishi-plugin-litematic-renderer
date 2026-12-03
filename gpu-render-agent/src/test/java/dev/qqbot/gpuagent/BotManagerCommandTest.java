@@ -217,4 +217,16 @@ class BotManagerCommandTest {
         assertTrue(config.commandNames("projectionList").contains("投影列表"));
         assertTrue(config.commandNames("convertProjectionVersion").contains("转换投影版本"));
     }
+
+    @Test
+    void convertsNbtFilenamesAndDetectsSupportedExtensions() {
+        assertEquals("工厂-v6.litematic", BotManager.convertedProjectionFilename("工厂.nbt", 6));
+        assertEquals("冰堡-v6.litematic", BotManager.convertedProjectionFilename("冰堡.schem", 6));
+        assertEquals("工厂-v7.litematic", BotManager.convertedProjectionFilename("工厂.litematic", 7));
+        assertTrue(ProjectionFormats.isSupportedFilename("structure.nbt"));
+        assertTrue(ProjectionFormats.isSupportedFilename("icecastle.schem"));
+        assertTrue(ProjectionFormats.isSupportedFilename("build.NBT?download=1"));
+        assertTrue(ProjectionFormats.isSupportedFilename("demo.litematic"));
+        assertFalse(ProjectionFormats.isSupportedFilename("notes.txt"));
+    }
 }

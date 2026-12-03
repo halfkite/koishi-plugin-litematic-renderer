@@ -41,6 +41,13 @@ class ProjectionCacheIndexTest {
             ProjectionCacheIndex.upsert(cache, third, "new.litematic", "new.litematic");
             assertTrue(ordinal(cache, third) > Math.max(firstOrdinal, secondOrdinal));
             assertNull(ProjectionSearch.findByOrdinal(cache, firstOrdinal));
+
+            String fourth = "d".repeat(64);
+            projection(cache, fourth, "factory.nbt");
+            ProjectionCacheIndex.rebuild(cache);
+            ProjectionSearch.SearchEntry nbtEntry = ProjectionSearch.findByExactName(cache, "factory").getFirst();
+            assertEquals("factory", nbtEntry.displayName());
+            assertEquals("factory.nbt", nbtEntry.originalFilename());
         } finally {
             TestDirectoryCleanup.deleteTree(cache);
         }

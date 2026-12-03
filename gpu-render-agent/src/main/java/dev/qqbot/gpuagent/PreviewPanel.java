@@ -119,7 +119,7 @@ final class PreviewPanel extends JPanel {
                 try {
                     event.acceptDrop(DnDConstants.ACTION_COPY);
                     List<java.io.File> files = (List<java.io.File>) event.getTransferable().getTransferData(DataFlavor.javaFileListFlavor);
-                    if (!files.isEmpty() && files.getFirst().getName().toLowerCase().endsWith(".litematic")) {
+                    if (!files.isEmpty() && ProjectionFormats.isSupportedFilename(files.getFirst().getName())) {
                         applyFile(files.getFirst().toPath());
                         event.dropComplete(true);
                     } else event.dropComplete(false);
@@ -133,7 +133,7 @@ final class PreviewPanel extends JPanel {
 
     /** 预览页内选择/拖入投影：自动启用预览并加载，同时同步路径给本地渲染页。 */
     private void chooseFile() {
-        Path chosen = NativeFilePicker.chooseFile("选择投影文件", "Litematica 投影", "*.litematic");
+        Path chosen = NativeFilePicker.chooseFile("选择投影/结构文件", "投影与结构文件", "*.litematic;*.nbt;*.schem");
         if (chosen != null) applyFile(chosen);
     }
 

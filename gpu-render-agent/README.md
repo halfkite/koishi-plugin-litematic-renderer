@@ -1,5 +1,9 @@
-# Litematic Agent 0.7.0（免客户端平滑光照版）
+# Litematic Agent 0.8.0（原版结构 / 机械动力 / WorldEdit 蓝图兼容版）
 
+- **新增原版结构（`.nbt`）、机械动力（Create）蓝图与 WorldEdit/Sponge 蓝图（`.schem` v1/v2/v3）兼容**：
+  - 自动识别群聊、私聊、本地导入、缓存与命令行中的 `.litematic`、`.nbt`（原版结构方块、多调色板 `palettes` 与机械动力 Create 蓝图）与 `.schem`（WorldEdit / FAWE / Axiom Sponge Schematic v1/v2/v3），支持元数据解析、材质统计与地图画。
+  - 内置渲染引擎支持机械动力常见机械方块（传动杆、大小齿轮、传送带、流体管道、储罐、风帆、水车、粉碎轮、溜槽、漏斗、工作盆、伪装方块 `copycat_*` 等）与跳过技术实体 `create:super_glue`；含模组方块的蓝图在 `auto` 模式下自动交由内置平滑光照引擎渲染，支持在“资源包”中导入 Create 模组 `.jar` 获取原模组模型与材质。
+  - 原版 `.nbt` 结构与 `.schem` 蓝图支持通过 `/转换投影版本` 转换为 Litematic V6/V7 格式，且带原版实体的结构在 `auto` 模式下会自动转换并调度 Minecraft 客户端渲染。
 - **免 Minecraft 客户端渲染（gm2）**：图片渲染、地图画（`--map-art`）及 Litematic V6/V7 版本转换全部由内置高并发平滑光照引擎在进程内直接完成，随包内置原版方块/实体材质与模型数据，无需下载或启动 Minecraft 客户端，零冷启动等待；图片渲染不要求独立显卡。
 - **材质真实与平滑光照**：支持每顶点环境光遮蔽（AO + 对角线翻转）、3D 天空/方块光照扩散、方向光照对比、含水方块（`waterlogged`）、半透明混合顺序、群系/红石粉着色与多线程条带光栅化。
 - **MP4 导出**：仍支持将投影环绕渲染并编码为无声 H.264 MP4 视频（默认 8 秒、24 FPS、1280×720）；**仅 MP4 导出需要 GPU 支持与 FFmpeg**。
@@ -39,24 +43,24 @@
 JAR 需要目标机器安装 Java 25：
 
 ```text
-java -jar litematic-gpu-agent-0.7.0-all.jar
-java -jar litematic-gpu-agent-0.7.0-all.jar --version
-java -jar litematic-gpu-agent-0.7.0-all.jar --help
-java -jar litematic-gpu-agent-0.7.0-all.jar --web
-java -jar litematic-gpu-agent-0.7.0-all.jar --bot
-java -jar litematic-gpu-agent-0.7.0-all.jar --audit-block-items --output block-items-26.3.json
+java -jar litematic-gpu-agent-0.8.0-all.jar
+java -jar litematic-gpu-agent-0.8.0-all.jar --version
+java -jar litematic-gpu-agent-0.8.0-all.jar --help
+java -jar litematic-gpu-agent-0.8.0-all.jar --web
+java -jar litematic-gpu-agent-0.8.0-all.jar --bot
+java -jar litematic-gpu-agent-0.8.0-all.jar --audit-block-items --output block-items-26.3.json
 ```
 
 也可以直接双击 `start-agent.bat` 启动桌面工具；把 `--web` 或 `--bot` 作为参数传给脚本即可启动对应模式。Linux/macOS 可执行 `./start-agent.sh --web`，脚本会自动查找 Java 和同目录 JAR。
 
-Windows 用户也可以解压 `litematic-gpu-agent-0.7.0-windows-x64.zip` 后直接启动 `Litematic GPU Agent/Litematic GPU Agent.exe`；该包已经内置 Java 25 Runtime 和原版方块/实体材质库，无需安装 Java，也无需下载或启动 Minecraft 客户端；如需使用自定义原版基础材质，可在“渲染设置”或 Web 配置页导入本地材质包 ZIP 或 MC 客户端 JAR。
+Windows 用户也可以解压 `litematic-gpu-agent-0.8.0-windows-x64.zip` 后直接启动 `Litematic GPU Agent/Litematic GPU Agent.exe`；该包已经内置 Java 25 Runtime 和原版方块/实体材质库，无需安装 Java，也无需下载或启动 Minecraft 客户端；如需使用自定义原版基础材质或模组材质，可在“渲染设置”或 Web 配置页导入本地材质包 ZIP、模组 JAR 或 MC 客户端 JAR。
 
 ### Linux Web 后台
 
 Linux 无桌面环境直接运行 `--web`，默认访问 `http://服务器IP:2618/`：
 
 ```text
-java -jar litematic-gpu-agent-0.7.0-all.jar --web
+java -jar litematic-gpu-agent-0.8.0-all.jar --web
 ```
 
 首次启动会在终端和 `web-credentials.txt` 输出随机 12 位数字密码，用户名默认是 `admin`。网页可配置多个官方 QQ 和 OneBot/NekoBot 账号、视角、亮度、拼接、缓存、资源包和云端连接。群消息模式有“接收群文件自动识别（不要求 @）”“仅被 @ 时识别”和“都可以（文件或 @）”三种选择。官方 QQ 与 OneBot 账号会在 Agent 内直接连接，不依赖 Koishi；OneBot 支持正向 WebSocket 与反向 WebSocket。`--bot` 只启动机器人和渲染服务，不启动网页。
@@ -72,7 +76,7 @@ After=network-online.target
 
 [Service]
 WorkingDirectory=/opt/litematic-gpu-agent
-ExecStart=/usr/bin/java -jar /opt/litematic-gpu-agent/litematic-gpu-agent-0.7.0-all.jar --web
+ExecStart=/usr/bin/java -jar /opt/litematic-gpu-agent/litematic-gpu-agent-0.8.0-all.jar --web
 Restart=on-failure
 User=litematic
 

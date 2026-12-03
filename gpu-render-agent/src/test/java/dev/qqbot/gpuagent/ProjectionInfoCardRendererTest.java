@@ -117,6 +117,16 @@ class ProjectionInfoCardRendererTest {
         assertEquals(shortCard.getHeight(), fullCard.getHeight());
     }
 
+    @Test
+    void pairsStructureFormatWithGameVersionOnInfoCard() throws Exception {
+        String structureMeta = "投影名称：工厂\n保存者游戏 ID：CreateUser\n创建时间：未知\n"
+                + "方块数体积：12/27\n尺寸：3 × 3 × 3\n结构格式：机械动力蓝图 (.nbt)\n游戏版本：1.20.1（数据版本：3465）";
+        Path cardPath = ProjectionInfoCardRenderer.create(structureMeta, 1600, temporaryDirectory);
+        BufferedImage card = ImageIO.read(cardPath.toFile());
+        assertEquals(1600, card.getWidth());
+        assertTrue(card.getHeight() > 120);
+    }
+
     private static void writeView(Path path, int width, int height, Color color) throws Exception {
         BufferedImage image = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
         var graphics = image.createGraphics();

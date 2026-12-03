@@ -121,7 +121,7 @@ final class ProjectionInfoCardRenderer {
         int groupGap = Math.max(fontSize / 2, 18);
         int groupWidth = Math.max(1, (innerWidth - groupGap) / 2);
         int labelValueGap = Math.max(8, fontSize / 3);
-        int leftLabelWidth = maxLabelWidth(FIELD_PAIRS, 0, body);
+        int leftLabelWidth = Math.max(maxLabelWidth(FIELD_PAIRS, 0, body), body.stringWidth("结构格式："));
         int rightLabelWidth = maxLabelWidth(FIELD_PAIRS, 1, body);
         int minimumValueWidth = Math.max(48, fontSize * 4);
         boolean pairedColumns = groupWidth - leftLabelWidth - labelValueGap >= minimumValueWidth
@@ -150,9 +150,14 @@ final class ProjectionInfoCardRenderer {
         int rightLabelColumnWidth = pairedColumns ? rightLabelWidth : stackedLabelWidth;
         List<InfoRow> rows = new ArrayList<>();
         for (String[] pair : FIELD_PAIRS) {
-            String left = fields.remove(pair[0]);
+            String leftKey = pair[0];
+            String left = fields.remove(leftKey);
+            if (left == null && "Litematic 版本".equals(leftKey) && fields.containsKey("结构格式")) {
+                leftKey = "结构格式";
+                left = fields.remove("结构格式");
+            }
             String right = fields.remove(pair[1]);
-            InfoFieldLines leftField = left == null ? null : field(pair[0], left, leftLabelColumnWidth,
+            InfoFieldLines leftField = left == null ? null : field(leftKey, left, leftLabelColumnWidth,
                     pairedColumns ? groupWidth - leftLabelWidth - labelValueGap : rightValueWidth, body);
             InfoFieldLines rightField = right == null ? null : field(pair[1], right, rightLabelColumnWidth,
                     rightValueWidth, body);

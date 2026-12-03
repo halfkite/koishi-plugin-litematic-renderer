@@ -65,7 +65,7 @@ final class ResourcePacks implements Closeable {
 
         private static String findPrefix(ZipFile zip) {
             if (zip.getEntry("assets/") != null || zip.getEntry("pack.mcmeta") != null ||
-                zip.stream().anyMatch(entry -> entry.getName().startsWith("assets/minecraft/"))) return "";
+                zip.stream().anyMatch(entry -> entry.getName().startsWith("assets/"))) return "";
             return zip.stream()
                 .map(ZipEntry::getName)
                 .filter(name -> name.endsWith("/pack.mcmeta"))

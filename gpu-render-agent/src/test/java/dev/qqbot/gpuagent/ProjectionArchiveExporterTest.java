@@ -23,6 +23,12 @@ class ProjectionArchiveExporterTest {
             Files.createDirectories(second);
             Files.writeString(first.resolve("建筑.litematic"), "first", StandardCharsets.UTF_8);
             Files.writeString(second.resolve("建筑.litematic"), "second", StandardCharsets.UTF_8);
+            Path third = cache.resolve("2".repeat(64));
+            Files.createDirectories(third);
+            Files.writeString(third.resolve("机械动力.nbt"), "third", StandardCharsets.UTF_8);
+            Path fourth = cache.resolve("3".repeat(64));
+            Files.createDirectories(fourth);
+            Files.writeString(fourth.resolve("冰堡.schem"), "fourth", StandardCharsets.UTF_8);
             Files.writeString(first.resolve("isometric.png"), "image", StandardCharsets.UTF_8);
             Files.writeString(first.resolve("about.json5"), "{}", StandardCharsets.UTF_8);
 
@@ -33,6 +39,8 @@ class ProjectionArchiveExporterTest {
                 String prefix = flattened.getFileName().toString().replaceFirst("\\.zip$", "") + "/";
                 assertTrue(names.contains(prefix + ProjectionCacheIndex.NAME));
                 assertTrue(names.contains(prefix + "建筑.litematic"));
+                assertTrue(names.contains(prefix + "机械动力.nbt"));
+                assertTrue(names.contains(prefix + "冰堡.schem"));
                 assertTrue(names.stream().anyMatch(name -> name.matches(prefix + "建筑-1{8}(?:-\\d+)?\\.litematic")));
                 assertTrue(names.stream().noneMatch(name -> name.endsWith(".png") || name.endsWith("about.json5")));
             }

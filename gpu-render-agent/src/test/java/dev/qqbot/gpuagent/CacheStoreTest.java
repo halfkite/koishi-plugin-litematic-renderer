@@ -115,4 +115,20 @@ class CacheStoreTest {
             TestDirectoryCleanup.deleteTree(temp);
         }
     }
+
+    @Test
+    void preservesNbtExtensionInSafeProjectionFilename() {
+        assertEquals("factory.nbt", CacheStore.safeProjectionFilename("dir/factory.nbt"));
+        assertEquals("icecastle.schem", CacheStore.safeProjectionFilename("dir/icecastle.schem"));
+        assertEquals("house.litematic", CacheStore.safeProjectionFilename("house.litematic"));
+        assertEquals("unnamed.litematic", CacheStore.safeProjectionFilename("unnamed"));
+        String longNbt = "a".repeat(200) + ".nbt";
+        String truncated = CacheStore.safeProjectionFilename(longNbt);
+        assertTrue(truncated.endsWith(".nbt"));
+        assertTrue(truncated.length() <= 180);
+        String longSchem = "b".repeat(200) + ".schem";
+        String truncatedSchem = CacheStore.safeProjectionFilename(longSchem);
+        assertTrue(truncatedSchem.endsWith(".schem"));
+        assertTrue(truncatedSchem.length() <= 180);
+    }
 }

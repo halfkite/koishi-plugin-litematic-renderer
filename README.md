@@ -3,7 +3,7 @@
 [![npm](https://img.shields.io/npm/v/koishi-plugin-litematic-renderer?label=npm)](https://www.npmjs.com/package/koishi-plugin-litematic-renderer)
 [![教程](https://img.shields.io/badge/文档-使用教程-blue)](./TUTORIAL.md)
 
-Koishi 的 Minecraft Litematica 投影渲染插件：QQ 群里发 `.litematic` 文件，自动渲染并发送正/反两张二轴测图（官方 QQ 合成一张总览图）。
+Koishi 的 Minecraft Litematica 投影渲染插件：QQ 群里发 `.litematic` / `.nbt`（原版结构与机械动力 Create 蓝图）/ `.schem`（WorldEdit 蓝图）文件，自动渲染并发送正/反两张二轴测图（官方 QQ 合成一张总览图）。
 
 **📖 完整使用教程见 [TUTORIAL.md](./TUTORIAL.md)**（安装、QQ 官方机器人接入、GPU Agent 配置、白名单、常见问题）
 
@@ -45,7 +45,7 @@ Windows 工具从 [Releases](https://github.com/halfkite/koishi-plugin-litematic
 
 | 命令 | 说明 |
 |---|---|
-| `litematic.render <文件直链>` | 渲染可直接下载的 `.litematic` |
+| `litematic.render <文件直链>` | 渲染可直接下载的 `.litematic` / `.nbt` / `.schem` 文件 |
 | `litematic.cache.clear` | 清理渲染缓存（管理员） |
 
 ## License

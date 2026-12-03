@@ -640,11 +640,11 @@ final class AgentFrame extends JFrame {
         });
         cacheControls.add(openCache); cacheControls.add(keepProjection);
         JButton exportCache = new JButton("导出投影文件");
-        exportCache.setToolTipText("压缩 .litematic 投影文件和名称哈希索引，不包含图片或 about 记录");
+        exportCache.setToolTipText("压缩 .litematic / .nbt / .schem 投影结构文件和名称哈希索引，不包含图片或 about 记录");
         exportCache.addActionListener(event -> exportCachedProjections(cacheDir.getText(), keepHashDirectories.isSelected(), exportCache));
         cacheControls.add(exportCache);
         JButton importCache = new JButton("导入缓存");
-        importCache.setToolTipText("导入其他机器导出的缓存 ZIP，只导入 .litematic 投影文件");
+        importCache.setToolTipText("导入其他机器导出的缓存 ZIP，只导入 .litematic / .nbt / .schem 投影结构文件");
         importCache.addActionListener(event -> chooseCacheArchive(importCache));
         cacheControls.add(importCache);
         cacheControls.add(keepHashDirectories);
@@ -1270,7 +1270,7 @@ final class AgentFrame extends JFrame {
                 try { config.save(configPath); } catch (Exception error) { log("保存导出选项失败：" + error.getMessage()); }
                 SwingUtilities.invokeLater(() -> {
                     button.setEnabled(true);
-                    log("缓存投影文件已导出（仅 .litematic）：" + archive);
+                    log("缓存投影文件已导出（仅 .litematic / .nbt / .schem）：" + archive);
                     JOptionPane.showMessageDialog(this, "已导出投影文件：\n" + archive,
                             "导出完成", JOptionPane.INFORMATION_MESSAGE);
                 });
@@ -1307,7 +1307,7 @@ final class AgentFrame extends JFrame {
         JFileChooser chooser = new JFileChooser();
         chooser.setDialogTitle("导入投影");
         chooser.setMultiSelectionEnabled(true);
-        chooser.setFileFilter(new javax.swing.filechooser.FileNameExtensionFilter("Litematica 投影 (*.litematic)", "litematic"));
+        chooser.setFileFilter(new javax.swing.filechooser.FileNameExtensionFilter("投影与结构文件 (*.litematic, *.nbt, *.schem)", "litematic", "nbt", "schem"));
         if (chooser.showOpenDialog(this) == JFileChooser.APPROVE_OPTION) {
             java.io.File[] selected = chooser.getSelectedFiles();
             if (selected.length == 0 && chooser.getSelectedFile() != null) selected = new java.io.File[] {chooser.getSelectedFile()};
@@ -1352,7 +1352,7 @@ final class AgentFrame extends JFrame {
         for (Path value : files) {
             if (value == null) continue;
             Path path = value.toAbsolutePath().normalize();
-            if (!Files.isRegularFile(path) || !path.getFileName().toString().toLowerCase(java.util.Locale.ROOT).endsWith(".litematic")) continue;
+            if (!ProjectionFormats.isSupportedPath(path)) continue;
             boolean exists = false;
             for (int i = 0; i < projectionModel.size(); i++) if (projectionModel.get(i).equals(path)) { exists = true; break; }
             if (!exists) projectionModel.addElement(path);
@@ -1736,7 +1736,7 @@ final class AgentFrame extends JFrame {
 
     private void exportLocalVideos(JButton button) {
         List<Path> inputs = localProjectionPaths();
-        if (inputs.isEmpty()) { showError(new RuntimeException("请先点击“导入投影”或拖入 .litematic 文件")); return; }
+        if (inputs.isEmpty()) { showError(new RuntimeException("请先点击“导入投影”或拖入 .litematic / .nbt / .schem 文件")); return; }
         if (renderer.isBusy() || renderer.queueLength() > 0) {
             showError(new RuntimeException("渲染队列正在工作，请等待当前任务完成后再导出 MP4"));
             return;
@@ -1838,7 +1838,7 @@ final class AgentFrame extends JFrame {
         if (videoExportRunning.get()) { showError(new RuntimeException("MP4 导出进行中，请等待完成或先终止任务")); return; }
         if (viewTable.isEditing()) viewTable.getCellEditor().stopCellEditing();
         List<Path> inputs = localProjectionPaths();
-        if (inputs.isEmpty()) { showError(new RuntimeException("请先点击“导入投影”或拖入 .litematic 文件")); return; }
+        if (inputs.isEmpty()) { showError(new RuntimeException("请先点击“导入投影”或拖入 .litematic / .nbt / .schem 文件")); return; }
         List<RenderModels.View> renderViews = views.values();
         if (renderViews.isEmpty()) { showError(new RuntimeException("至少需要一个视角")); return; }
         String configuredOutput = outputDirectory.getText().trim();
@@ -1878,7 +1878,7 @@ final class AgentFrame extends JFrame {
             });
         });
     }
-    static String renderFolderName(String fileName){String stem=fileName.endsWith(".litematic")?fileName.substring(0,fileName.length()-".litematic".length()):fileName;return stem+"-"+java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd_HH-mm-ss"));}
+    static String renderFolderName(String fileName){String stem=ProjectionFormats.stripExtension(fileName);return stem+"-"+java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd_HH-mm-ss"));}
     private static int sendLayoutIndex(String value) {
         return switch (AgentConfig.normalizeImageSendLayout(value)) {
             case "vertical" -> 1;
@@ -1898,7 +1898,7 @@ final class AgentFrame extends JFrame {
 
     /** 视角列表任何改动立即持久化到配置。 */
     private void syncViews(){List<AgentConfig.ViewEntry> entries=new ArrayList<>();for(var v:views.values())entries.add(new AgentConfig.ViewEntry(v.id(),v.name(),v.yaw(),v.pitch(),v.zoom(),v.width(),v.height(),v.supersampling(),v.background(),v.transparentBackground(),Boolean.TRUE.equals(v.autoFill()),v.brightnessFactor()));config.views=entries;try{config.save(configPath);}catch(Exception ex){log("保存视角失败："+ex.getMessage());}}
-    private void addPack(){Path chosen=NativeFilePicker.chooseFile("选择资源包","Minecraft 资源包","*.zip");if(chosen!=null){packModel.addElement(new AgentConfig.ResourcePackEntry(chosen.toString(),true));syncResourcePacks();}}
+    private void addPack(){Path chosen=NativeFilePicker.chooseFile("选择资源包 / 模组 JAR","资源包 / 模组 JAR","*.zip;*.jar");if(chosen!=null){packModel.addElement(new AgentConfig.ResourcePackEntry(chosen.toString(),true));syncResourcePacks();}}
     private void movePack(JList<?> list,int delta){int from=list.getSelectedIndex(),to=from+delta;if(from<0||to<0||to>=packModel.size())return;var value=packModel.remove(from);packModel.add(to,value);list.setSelectedIndex(to);syncResourcePacks();}
     private void applyPacks(JButton button){List<AgentConfig.ResourcePackEntry> entries=new ArrayList<>();for(int i=0;i<packModel.size();i++)entries.add(packModel.get(i));button.setEnabled(false);Thread.startVirtualThread(()->{try{new ResourcePackManager(config,renderer.runtime(),this::log).applyTransactional(entries);config.save(configPath);}catch(Throwable e){SwingUtilities.invokeLater(()->showError(e));}finally{SwingUtilities.invokeLater(()->button.setEnabled(true));}});}
     @SuppressWarnings("unchecked") private void installDropTarget(){

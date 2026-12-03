@@ -180,7 +180,7 @@ final class HelpCardRenderer {
             lines.add("/" + name(config, "introduction") + "：查看机器人介绍。");
         if (!config.commandNames("help").isEmpty())
             lines.add("/" + name(config, "help") + "：显示指令帮助。");
-        if (config.automaticRenderingEnabled) lines.add("群内发送 .litematic 投影文件：自动识别并渲染。");
+        if (config.automaticRenderingEnabled) lines.add("群内发送 .litematic / .nbt / .schem 投影或蓝图文件：自动识别并渲染。");
         if (lines.isEmpty()) lines.add("当前没有启用的机器人功能。");
         return List.copyOf(lines);
     }

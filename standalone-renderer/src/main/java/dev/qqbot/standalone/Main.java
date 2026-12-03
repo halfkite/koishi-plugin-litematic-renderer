@@ -17,7 +17,7 @@ public final class Main {
             Options options = Options.parse(args);
             Files.createDirectories(options.output);
             System.setProperty("java.awt.headless", "true");
-            System.out.println("Reading Litematic: " + options.input);
+            System.out.println("Reading schematic: " + options.input);
             Litematic schematic = Litematic.read(options.input);
             System.out.println("Loaded " + schematic.blocks().size() + " non-air blocks, "
                 + schematic.blockEntities().size() + " block entities and " + schematic.entities().size() + " entities");

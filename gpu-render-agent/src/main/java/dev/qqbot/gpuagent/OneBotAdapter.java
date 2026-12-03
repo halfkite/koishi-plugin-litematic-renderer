@@ -150,7 +150,8 @@ final class OneBotAdapter implements BotAdapter, WebSocket.Listener, OneBotWebSo
         } else if (message != null && message.isJsonPrimitive()) {
             String raw = message.getAsString();
             mentionedAll = containsAtAllMarker(raw);
-            if (raw.contains(".litematic")) {
+            String lower = raw.toLowerCase(java.util.Locale.ROOT);
+            if (lower.contains(".litematic") || lower.contains(".nbt") || lower.contains(".schem")) {
                 int start = raw.indexOf("[CQ:file");
                 if (start >= 0) attachments.add(parseCqFile(raw.substring(start, raw.indexOf(']', start) + 1)));
             }
@@ -445,7 +446,7 @@ final class OneBotAdapter implements BotAdapter, WebSocket.Listener, OneBotWebSo
     private static JsonObject imageSegment(Path path) { JsonObject value = new JsonObject(); value.addProperty("type", "image"); JsonObject data = new JsonObject(); data.addProperty("file", path.toUri().toString()); value.add("data", data); return value; }
     private static JsonObject fileSegment(Path path) { JsonObject value = new JsonObject(); value.addProperty("type", "file"); JsonObject data = new JsonObject(); data.addProperty("file", path.toAbsolutePath().toString()); data.addProperty("name", path.getFileName().toString()); value.add("data", data); return value; }
     private static void textSegment(JsonArray array, String text) { JsonObject value = new JsonObject(); value.addProperty("type", "text"); JsonObject data = new JsonObject(); data.addProperty("text", text == null ? "" : text); value.add("data", data); array.add(value); }
-    private static String projectionName(String metadata) { if (metadata == null) return "schematic"; String line = metadata.lines().findFirst().orElse(""); int colon = line.indexOf('：'); return colon >= 0 ? line.substring(colon + 1).replaceFirst("\\.litematic$", "") : "schematic"; }
+    private static String projectionName(String metadata) { if (metadata == null) return "schematic"; String line = metadata.lines().findFirst().orElse(""); int colon = line.indexOf('：'); return colon >= 0 ? line.substring(colon + 1).replaceFirst("(?i)\\.(litematic|nbt|schem)$", "") : "schematic"; }
     private static String text(JsonObject value, String key, String fallback) { try { return value != null && value.has(key) ? value.get(key).getAsString() : fallback; } catch (RuntimeException ignored) { return fallback; } }
     private static String primitive(JsonElement value) { return value == null || value.isJsonNull() ? "" : value.getAsString(); }
     private static int integer(JsonObject value, String key, int fallback) { try { return value != null && value.has(key) ? value.get(key).getAsInt() : fallback; } catch (RuntimeException ignored) { return fallback; } }

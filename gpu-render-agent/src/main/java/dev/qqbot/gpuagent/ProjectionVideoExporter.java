@@ -143,9 +143,7 @@ final class ProjectionVideoExporter {
     }
 
     static String safeOutputFileName(String projectionName) {
-        String name = projectionName == null ? "projection" : projectionName;
-        if (name.toLowerCase(Locale.ROOT).endsWith(".litematic"))
-            name = name.substring(0, name.length() - ".litematic".length());
+        String name = projectionName == null ? "projection" : ProjectionFormats.stripExtension(projectionName);
         name = name.replaceAll("[\\x00-\\x1f<>:\"/\\\\|?*]", "_").replaceAll("[ .]+$", "");
         if (name.isBlank()) name = "projection";
         if (name.matches("(?i)^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$")) name = "_" + name;

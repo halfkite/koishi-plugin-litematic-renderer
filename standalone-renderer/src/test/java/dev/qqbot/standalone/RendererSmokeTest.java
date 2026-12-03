@@ -354,8 +354,78 @@ public final class RendererSmokeTest {
                 Files.deleteIfExists(mapOut);
                 PreviewEngine.invalidateCache();
             }
+
+            // Verify Vanilla Structure (.nbt) and Create blueprint (.nbt) support
+            Path vanillaNbt = Files.createTempFile("vanilla-structure-", ".nbt");
+            Path multiPaletteNbt = Files.createTempFile("vanilla-palettes-", ".nbt");
+            Path createNbt = Files.createTempFile("create-blueprint-", ".nbt");
+            Path nbtMapOut = Files.createTempFile("nbt-mapart-out-", ".png");
+            try {
+                writeTinyVanillaStructure(vanillaNbt, true, false);
+                Litematic loadedVanilla = Litematic.read(vanillaNbt);
+                require(loadedVanilla.blocks().size() == 2, "vanilla structure should skip air and structure_void");
+                require(loadedVanilla.entities().size() == 1, "vanilla structure entity should be loaded");
+                SoftwareRenderer vanillaRenderer = new SoftwareRenderer(loadedVanilla, models, entityModels);
+                BufferedImage vanillaImg = vanillaRenderer.renderView(vanillaRenderer.bakeMesh(),
+                        new SoftwareRenderer.ViewSpec(128, 128, 1, 135, 36, 1.0, true, 0, true, 1.0));
+                require(opaquePixels(vanillaImg) > 50, "vanilla .nbt render was empty");
+
+                writeTinyVanillaStructure(multiPaletteNbt, false, true);
+                Litematic loadedMulti = Litematic.read(multiPaletteNbt);
+                require(loadedMulti.blocks().size() == 2, "multi-palette uncompressed .nbt should read palette 0");
+
+                writeCreateBlueprint(createNbt);
+                Litematic loadedCreate = Litematic.read(createNbt);
+                require(loadedCreate.blocks().size() == 5, "create blueprint blocks count mismatch: " + loadedCreate.blocks().size());
+                require(loadedCreate.entities().isEmpty(), "create:super_glue technical entity should be skipped");
+                require(!models.isOpaque(state("create:shaft", Map.of("axis", "y"))), "create:shaft must not be opaque");
+                SoftwareRenderer createRenderer = new SoftwareRenderer(loadedCreate, models, entityModels);
+                BufferedImage createImg = createRenderer.renderView(createRenderer.bakeMesh(),
+                        new SoftwareRenderer.ViewSpec(192, 192, 1, 135, 36, 1.0, true, 0, true, 1.0));
+                require(opaquePixels(createImg) > 100, "create blueprint render was empty");
+
+                MapArtRenderer.MapArtResult nbtMap = MapArtRenderer.renderMapArt(vanillaNbt, Path.of(args[0]), List.of(), nbtMapOut);
+                require(nbtMap.width() > 0 && nbtMap.height() > 0, "map art failed for .nbt structure");
+            } finally {
+                Files.deleteIfExists(vanillaNbt);
+                Files.deleteIfExists(multiPaletteNbt);
+                Files.deleteIfExists(createNbt);
+                Files.deleteIfExists(nbtMapOut);
+                PreviewEngine.invalidateCache();
+            }
+
+            // Verify Sponge Schematic v2 & v3 (.schem) support
+            Path spongeV2 = Files.createTempFile("sponge-v2-", ".schem");
+            Path spongeV3 = Files.createTempFile("sponge-v3-", ".schem");
+            Path schemMapOut = Files.createTempFile("schem-mapart-", ".png");
+            try {
+                writeSpongeV2(spongeV2);
+                Litematic v2Loaded = Litematic.read(spongeV2);
+                require(v2Loaded.blocks().size() == 3, "sponge v2 should load 3 non-air blocks, got " + v2Loaded.blocks().size());
+                require(v2Loaded.blockEntities().size() == 1, "sponge v2 banner block entity should be loaded");
+                SoftwareRenderer v2Renderer = new SoftwareRenderer(v2Loaded, models, entityModels);
+                BufferedImage v2Img = v2Renderer.renderView(v2Renderer.bakeMesh(),
+                        new SoftwareRenderer.ViewSpec(128, 128, 1, 135, 36, 1.0, true, 0, true, 1.0));
+                require(opaquePixels(v2Img) > 50, "sponge v2 .schem render was empty");
+
+                writeSpongeV3(spongeV3);
+                Litematic v3Loaded = Litematic.read(spongeV3);
+                require(v3Loaded.blocks().size() == 2, "sponge v3 should load 2 non-air blocks, got " + v3Loaded.blocks().size());
+                SoftwareRenderer v3Renderer = new SoftwareRenderer(v3Loaded, models, entityModels);
+                BufferedImage v3Img = v3Renderer.renderView(v3Renderer.bakeMesh(),
+                        new SoftwareRenderer.ViewSpec(128, 128, 1, 135, 36, 1.0, true, 0, true, 1.0));
+                require(opaquePixels(v3Img) > 50, "sponge v3 .schem render was empty");
+
+                MapArtRenderer.MapArtResult schemMap = MapArtRenderer.renderMapArt(spongeV2, Path.of(args[0]), List.of(), schemMapOut);
+                require(schemMap.width() > 0 && schemMap.height() > 0, "map art failed for .schem");
+            } finally {
+                Files.deleteIfExists(spongeV2);
+                Files.deleteIfExists(spongeV3);
+                Files.deleteIfExists(schemMapOut);
+                PreviewEngine.invalidateCache();
+            }
         }
-        System.out.println("Renderer smoke test passed: heads, banners, beacon, smooth lighting, waterlogged & map art");
+        System.out.println("Renderer smoke test passed: heads, banners, beacon, smooth lighting, waterlogged, map art, nbt/create & schem");
     }
 
     private static double averageLuma(BufferedImage image) {
@@ -402,6 +472,148 @@ public final class RendererSmokeTest {
             out.writeByte(0); // end Root
         }
         Files.write(path, baos.toByteArray());
+    }
+
+    private static void writeTinyVanillaStructure(Path path, boolean gzip, boolean multiPalette) throws Exception {
+        var baos = new java.io.ByteArrayOutputStream();
+        try (var out = new java.io.DataOutputStream(gzip ? new java.util.zip.GZIPOutputStream(baos) : baos)) {
+            out.writeByte(10); out.writeUTF("");
+            out.writeByte(3); out.writeUTF("DataVersion"); out.writeInt(3955);
+            out.writeByte(9); out.writeUTF("size"); out.writeByte(3); out.writeInt(3);
+            out.writeInt(3); out.writeInt(2); out.writeInt(2);
+
+            if (multiPalette) {
+                out.writeByte(9); out.writeUTF("palettes"); out.writeByte(9); out.writeInt(1);
+                out.writeByte(10); out.writeInt(3);
+            } else {
+                out.writeByte(9); out.writeUTF("palette"); out.writeByte(10); out.writeInt(3);
+            }
+            out.writeByte(8); out.writeUTF("Name"); out.writeUTF("minecraft:structure_void"); out.writeByte(0);
+            out.writeByte(8); out.writeUTF("Name"); out.writeUTF("minecraft:stone"); out.writeByte(0);
+            out.writeByte(8); out.writeUTF("Name"); out.writeUTF("minecraft:gold_block"); out.writeByte(0);
+
+            out.writeByte(9); out.writeUTF("blocks"); out.writeByte(10); out.writeInt(3);
+            writeStructureBlock(out, 0, 0, 0, 1);
+            writeStructureBlock(out, 1, 0, 0, 2);
+            writeStructureBlock(out, 2, 1, 1, 0);
+
+            out.writeByte(9); out.writeUTF("entities"); out.writeByte(10); out.writeInt(1);
+            out.writeByte(9); out.writeUTF("pos"); out.writeByte(6); out.writeInt(3);
+            out.writeDouble(0.5); out.writeDouble(1.0); out.writeDouble(0.5);
+            out.writeByte(10); out.writeUTF("nbt");
+            out.writeByte(8); out.writeUTF("id"); out.writeUTF("minecraft:armor_stand"); out.writeByte(0);
+            out.writeByte(0);
+
+            out.writeByte(0);
+        }
+        Files.write(path, baos.toByteArray());
+    }
+
+    private static void writeCreateBlueprint(Path path) throws Exception {
+        var baos = new java.io.ByteArrayOutputStream();
+        try (var out = new java.io.DataOutputStream(new java.util.zip.GZIPOutputStream(baos))) {
+            out.writeByte(10); out.writeUTF("");
+            out.writeByte(3); out.writeUTF("DataVersion"); out.writeInt(3465);
+            out.writeByte(9); out.writeUTF("size"); out.writeByte(3); out.writeInt(3);
+            out.writeInt(5); out.writeInt(2); out.writeInt(1);
+
+            out.writeByte(9); out.writeUTF("palette"); out.writeByte(10); out.writeInt(5);
+            out.writeByte(8); out.writeUTF("Name"); out.writeUTF("create:andesite_casing"); out.writeByte(0);
+            out.writeByte(8); out.writeUTF("Name"); out.writeUTF("create:shaft");
+            out.writeByte(10); out.writeUTF("Properties"); out.writeByte(8); out.writeUTF("axis"); out.writeUTF("y"); out.writeByte(0);
+            out.writeByte(0);
+            out.writeByte(8); out.writeUTF("Name"); out.writeUTF("create:cogwheel");
+            out.writeByte(10); out.writeUTF("Properties"); out.writeByte(8); out.writeUTF("axis"); out.writeUTF("y"); out.writeByte(0);
+            out.writeByte(0);
+            out.writeByte(8); out.writeUTF("Name"); out.writeUTF("create:belt");
+            out.writeByte(10); out.writeUTF("Properties"); out.writeByte(8); out.writeUTF("horizontal_facing"); out.writeUTF("north"); out.writeByte(0);
+            out.writeByte(0);
+            out.writeByte(8); out.writeUTF("Name"); out.writeUTF("create:copycat_panel");
+            out.writeByte(10); out.writeUTF("Properties"); out.writeByte(8); out.writeUTF("facing"); out.writeUTF("north"); out.writeByte(0);
+            out.writeByte(0);
+
+            out.writeByte(9); out.writeUTF("blocks"); out.writeByte(10); out.writeInt(5);
+            writeStructureBlock(out, 0, 0, 0, 0);
+            writeStructureBlock(out, 1, 0, 0, 1);
+            writeStructureBlock(out, 2, 0, 0, 2);
+            writeStructureBlock(out, 3, 0, 0, 3);
+            out.writeByte(9); out.writeUTF("pos"); out.writeByte(3); out.writeInt(3);
+            out.writeInt(4); out.writeInt(0); out.writeInt(0);
+            out.writeByte(3); out.writeUTF("state"); out.writeInt(4);
+            out.writeByte(10); out.writeUTF("nbt");
+            out.writeByte(8); out.writeUTF("id"); out.writeUTF("create:copycat");
+            out.writeByte(10); out.writeUTF("Material"); out.writeByte(8); out.writeUTF("Name"); out.writeUTF("minecraft:oak_planks"); out.writeByte(0);
+            out.writeByte(0);
+            out.writeByte(0);
+
+            out.writeByte(9); out.writeUTF("entities"); out.writeByte(10); out.writeInt(1);
+            out.writeByte(9); out.writeUTF("pos"); out.writeByte(6); out.writeInt(3);
+            out.writeDouble(0.0); out.writeDouble(0.0); out.writeDouble(0.0);
+            out.writeByte(10); out.writeUTF("nbt");
+            out.writeByte(8); out.writeUTF("id"); out.writeUTF("create:super_glue"); out.writeByte(0);
+            out.writeByte(0);
+
+            out.writeByte(0);
+        }
+        Files.write(path, baos.toByteArray());
+    }
+
+    private static void writeSpongeV2(Path path) throws Exception {
+        var baos = new java.io.ByteArrayOutputStream();
+        try (var out = new java.io.DataOutputStream(new java.util.zip.GZIPOutputStream(baos))) {
+            out.writeByte(10); out.writeUTF("Schematic");
+            out.writeByte(3); out.writeUTF("Version"); out.writeInt(2);
+            out.writeByte(3); out.writeUTF("DataVersion"); out.writeInt(3105);
+            out.writeByte(2); out.writeUTF("Width"); out.writeShort(2);
+            out.writeByte(2); out.writeUTF("Height"); out.writeShort(2);
+            out.writeByte(2); out.writeUTF("Length"); out.writeShort(1);
+            out.writeByte(10); out.writeUTF("Palette");
+            out.writeByte(3); out.writeUTF("minecraft:air"); out.writeInt(0);
+            out.writeByte(3); out.writeUTF("minecraft:oak_stairs[facing=north,half=bottom,shape=straight,waterlogged=true]"); out.writeInt(1);
+            out.writeByte(3); out.writeUTF("minecraft:white_banner[rotation=2]"); out.writeInt(2);
+            out.writeByte(3); out.writeUTF("minecraft:smooth_stone"); out.writeInt(3);
+            out.writeByte(0);
+            byte[] blockData = new byte[] {1, 3, 2, 0};
+            out.writeByte(7); out.writeUTF("BlockData"); out.writeInt(blockData.length); out.write(blockData);
+            out.writeByte(9); out.writeUTF("BlockEntities"); out.writeByte(10); out.writeInt(1);
+            out.writeByte(8); out.writeUTF("Id"); out.writeUTF("minecraft:banner");
+            out.writeByte(11); out.writeUTF("Pos"); out.writeInt(3); out.writeInt(0); out.writeInt(1); out.writeInt(0);
+            out.writeByte(0);
+            out.writeByte(0);
+        }
+        Files.write(path, baos.toByteArray());
+    }
+
+    private static void writeSpongeV3(Path path) throws Exception {
+        var baos = new java.io.ByteArrayOutputStream();
+        try (var out = new java.io.DataOutputStream(new java.util.zip.GZIPOutputStream(baos))) {
+            out.writeByte(10); out.writeUTF("");
+            out.writeByte(10); out.writeUTF("Schematic");
+            out.writeByte(3); out.writeUTF("Version"); out.writeInt(3);
+            out.writeByte(3); out.writeUTF("DataVersion"); out.writeInt(3955);
+            out.writeByte(2); out.writeUTF("Width"); out.writeShort(2);
+            out.writeByte(2); out.writeUTF("Height"); out.writeShort(1);
+            out.writeByte(2); out.writeUTF("Length"); out.writeShort(1);
+            out.writeByte(10); out.writeUTF("Blocks");
+            out.writeByte(10); out.writeUTF("Palette");
+            out.writeByte(3); out.writeUTF("minecraft:air"); out.writeInt(0);
+            out.writeByte(3); out.writeUTF("minecraft:deepslate_bricks"); out.writeInt(1);
+            out.writeByte(3); out.writeUTF("minecraft:gold_block"); out.writeInt(2);
+            out.writeByte(0);
+            byte[] data = new byte[] {1, 2};
+            out.writeByte(7); out.writeUTF("Data"); out.writeInt(data.length); out.write(data);
+            out.writeByte(0);
+            out.writeByte(0);
+            out.writeByte(0);
+        }
+        Files.write(path, baos.toByteArray());
+    }
+
+    private static void writeStructureBlock(java.io.DataOutputStream out, int x, int y, int z, int state) throws Exception {
+        out.writeByte(9); out.writeUTF("pos"); out.writeByte(3); out.writeInt(3);
+        out.writeInt(x); out.writeInt(y); out.writeInt(z);
+        out.writeByte(3); out.writeUTF("state"); out.writeInt(state);
+        out.writeByte(0);
     }
 
     private static void requireWhitePixel(BufferedImage image, int x, int y, String label) {

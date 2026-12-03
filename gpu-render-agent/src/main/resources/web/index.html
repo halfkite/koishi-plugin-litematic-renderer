@@ -510,7 +510,7 @@
             <label class="field"><span>或调用次数大于</span><input id="cacheImageCalls" type="number" min="0" step="1"></label>
           </div>
           <div class="checks">
-            <label class="chk"><input id="cacheKeepProjections" type="checkbox"><span>缓存保留原始 .litematic 文件</span></label>
+            <label class="chk"><input id="cacheKeepProjections" type="checkbox"><span>缓存保留原始 .litematic / .nbt / .schem 文件</span></label>
             <label class="chk"><input id="exportKeepHashDirectories" type="checkbox"><span>导出 ZIP 时保留哈希目录层级</span></label>
           </div>
           <div class="divider"></div>
@@ -518,15 +518,15 @@
             <input id="cacheArchiveFile" type="file" accept=".zip" class="grow">
             <button type="button" id="importCacheArchive">导入缓存 ZIP</button>
           </div>
-          <p class="hint">导入缓存仅提取 .litematic 源文件，图片将按当前配置按需生成。</p>
+          <p class="hint">导入缓存仅提取 .litematic / .nbt / .schem 源文件，图片将按当前配置按需生成。</p>
         </div>
 
         <div class="split-2">
           <div class="card">
             <div class="card-hd"><h2>资源包 <span id="packCount" class="badge">0</span></h2></div>
             <div class="row">
-              <input id="packFile" type="file" accept=".zip" class="grow">
-              <button type="button" id="uploadPack">上传 ZIP</button>
+              <input id="packFile" type="file" accept=".zip,.jar" class="grow">
+              <button type="button" id="uploadPack">上传 ZIP / JAR</button>
             </div>
             <div id="packEditor" style="margin-top:6px"></div>
           </div>
@@ -1457,7 +1457,7 @@
       } catch (error) { toast(error.message, true); }
     };
 
-    $('uploadPack').onclick = () => uploadFile('packFile', 'uploadPack', 256 * 1024 * 1024, '.zip', '/api/resource-packs', async () => {
+    $('uploadPack').onclick = () => uploadFile('packFile', 'uploadPack', 256 * 1024 * 1024, '.zip/.jar', '/api/resource-packs', async () => {
       toast('资源包已上传并应用');
       await loadConfig();
     });

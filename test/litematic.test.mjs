@@ -640,3 +640,149 @@ test('compresses oversized official QQ collage PNG below byte limit instead of s
     await rm(directory, { recursive: true, force: true })
   }
 })
+
+function sampleStructureNbt({ palettes = false, createMod = false } = {}) {
+  const paletteEntries = [
+    paletteEntry('minecraft:structure_void'),
+    paletteEntry(createMod ? 'create:andesite_casing' : 'minecraft:stone'),
+    paletteEntry(createMod ? 'create:shaft' : 'minecraft:diamond_block'),
+  ]
+  const paletteTag = palettes
+    ? named(9, 'palettes', list(9, [list(10, paletteEntries)]))
+    : named(9, 'palette', list(10, paletteEntries))
+  const blockEntry = (x, y, z, stateIdx) => compound(
+    named(9, 'pos', list(3, [int(x), int(y), int(z)])),
+    named(3, 'state', int(stateIdx)),
+  )
+  const blocks = named(9, 'blocks', list(10, [
+    blockEntry(0, 0, 0, 1),
+    blockEntry(1, 0, 0, 2),
+    blockEntry(1, 1, 0, 0),
+  ]))
+  const size = named(9, 'size', list(3, [int(2), int(2), int(1)]))
+  return gzipSync(Buffer.concat([
+    Buffer.from([10]), text(''),
+    named(3, 'DataVersion', int(3955)),
+    named(8, 'author', text('StructMaker')),
+    size,
+    paletteTag,
+    blocks,
+    Buffer.from([0]),
+  ]))
+}
+
+test('detects .nbt files in elements, raw OneBot payloads, and text content', () => {
+  const el = findLitematicFile({
+    elements: [{ type: 'file', attrs: { name: '机械动力工厂.nbt', url: 'https://example.com/a.nbt' } }],
+    content: '',
+  })
+  assert.equal(el?.name, '机械动力工厂.nbt')
+
+  const raw = findLitematicFile({
+    elements: [],
+    content: '',
+    event: { message: { file: { filename: 'vanilla_house.NBT', file_id: 'f-1' } } },
+  })
+  assert.equal(raw?.filename, 'vanilla_house.NBT')
+
+  const textInferred = findLitematicFile({
+    elements: [{ type: 'file', attrs: { file_id: 'f-2' } }],
+    content: '[文件 windmill.nbt]',
+  })
+  assert.equal(textInferred?.name, 'windmill.nbt')
+})
+
+test('parses metadata, blocks, and six-face overview for vanilla .nbt and Create blueprints', () => {
+  const vanillaData = sampleStructureNbt({ palettes: true, createMod: false })
+  const vanillaMeta = parseLitematicMetadata(vanillaData)
+  assert.equal(vanillaMeta.structureFormat, 'vanilla-structure')
+  assert.equal(vanillaMeta.author, 'StructMaker')
+  assert.equal(vanillaMeta.totalBlocks, 2)
+  assert.equal(vanillaMeta.totalVolume, 4)
+  assert.deepEqual(vanillaMeta.size, [2, 2, 1])
+  assert.equal(vanillaMeta.minecraftVersion, '1.21.1')
+
+  const vanillaText = formatLitematicMetadata(vanillaMeta, '遗迹.nbt')
+  assert.match(vanillaText, /投影名称：遗迹/)
+  assert.match(vanillaText, /结构格式：原版结构 \(\.nbt\)/)
+
+  const vanillaBlocks = parseLitematic(vanillaData)
+  assert.equal(vanillaBlocks.length, 2)
+
+  const createData = sampleStructureNbt({ palettes: false, createMod: true })
+  const createMeta = parseLitematicMetadata(createData)
+  assert.equal(createMeta.structureFormat, 'create-blueprint')
+  const createText = formatLitematicMetadata(createMeta, '磨坊.nbt')
+  assert.match(createText, /结构格式：机械动力蓝图 \(\.nbt\)/)
+
+  const createBlocks = parseLitematic(createData)
+  assert.equal(createBlocks.length, 2)
+  const overview = renderSixFaceOverview(createBlocks, { outputSize: 256, background: '#101418', transparentBackground: false })
+  const decoded = decodePng(overview)
+  assert.ok(decoded.width > 0 && decoded.height > 0)
+})
+
+function sampleSpongeSchem({ v3 = false } = {}) {
+  const palette = compound(
+    named(3, 'minecraft:air', int(0)),
+    named(3, 'minecraft:smooth_stone', int(1)),
+    named(3, 'minecraft:sea_lantern', int(2)),
+  )
+  const blockData = Buffer.from([1, 2, 1, 0])
+  const dataTag = named(7, v3 ? 'Data' : 'BlockData', Buffer.concat([int(blockData.length), blockData]))
+  const metadata = compound(named(8, 'Author', text('WEUser')), named(4, 'Date', long(1730902786000)))
+  if (v3) {
+    const blocks = compound(named(10, 'Palette', palette), dataTag)
+    const schematic = compound(
+      named(3, 'Version', int(3)),
+      named(3, 'DataVersion', int(3955)),
+      named(2, 'Width', short(2)),
+      named(2, 'Height', short(2)),
+      named(2, 'Length', short(1)),
+      named(10, 'Metadata', metadata),
+      named(10, 'Blocks', blocks),
+    )
+    return gzipSync(Buffer.concat([Buffer.from([10]), text(''), named(10, 'Schematic', schematic), Buffer.from([0])]))
+  }
+  return gzipSync(Buffer.concat([
+    Buffer.from([10]), text('Schematic'),
+    named(3, 'Version', int(2)),
+    named(3, 'DataVersion', int(3105)),
+    named(2, 'Width', short(2)),
+    named(2, 'Height', short(2)),
+    named(2, 'Length', short(1)),
+    named(10, 'Metadata', metadata),
+    named(10, 'Palette', palette),
+    dataTag,
+    Buffer.from([0]),
+  ]))
+}
+
+test('detects and parses Sponge .schem v2 and v3 schematics', () => {
+  const el = findLitematicFile({
+    elements: [{ type: 'file', attrs: { name: 'icecastle.schem', url: 'https://example.com/icecastle.schem' } }],
+    content: '',
+  })
+  assert.equal(el?.name, 'icecastle.schem')
+
+  for (const v3 of [false, true]) {
+    const schem = sampleSpongeSchem({ v3 })
+    const meta = parseLitematicMetadata(schem)
+    assert.equal(meta.structureFormat, 'sponge-schematic')
+    assert.equal(meta.author, 'WEUser')
+    assert.equal(meta.totalBlocks, 3)
+    assert.equal(meta.totalVolume, 4)
+    assert.deepEqual(meta.size, [2, 2, 1])
+    assert.equal(meta.minecraftVersion, v3 ? '1.21.1' : '1.19')
+
+    const textMeta = formatLitematicMetadata(meta, 'icecastle.schem')
+    assert.match(textMeta, /投影名称：icecastle/)
+    assert.match(textMeta, /结构格式：WorldEdit 蓝图 \(\.schem\)/)
+
+    const blocks = parseLitematic(schem)
+    assert.equal(blocks.length, 3)
+    const overview = renderSixFaceOverview(blocks, { outputSize: 256, background: '#101418', transparentBackground: false })
+    assert.ok(decodePng(overview).width > 0)
+  }
+})
+

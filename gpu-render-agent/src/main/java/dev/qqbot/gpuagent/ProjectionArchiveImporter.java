@@ -42,7 +42,7 @@ final class ProjectionArchiveImporter {
                 ZipEntry entry = entries.nextElement();
                 if (entry.isDirectory()) continue;
                 String name = entry.getName() == null ? "" : entry.getName().replace('\\', '/');
-                if (!name.toLowerCase(Locale.ROOT).endsWith(".litematic")) continue;
+                if (!ProjectionFormats.isSupportedFilename(name)) continue;
                 if (!safeEntry(name)) { invalid++; continue; }
                 if (entry.getSize() > MAX_ENTRY_BYTES) { invalid++; continue; }
                 byte[] bytes = readEntry(zip, entry, totalBytes);
@@ -70,7 +70,7 @@ final class ProjectionArchiveImporter {
             // Rebuild once after all entries so a large archive does not rescan thousands of cache folders per file.
             ProjectionCacheIndex.rebuild(cacheStore.directory());
         }
-        if (imported.isEmpty() && existing == 0) throw new IOException("压缩包中没有可导入的 .litematic 投影文件");
+        if (imported.isEmpty() && existing == 0) throw new IOException("压缩包中没有可导入的 .litematic / .nbt / .schem 投影文件");
         return new ImportResult(List.copyOf(imported), existing, invalid, totalBytes);
     }
 

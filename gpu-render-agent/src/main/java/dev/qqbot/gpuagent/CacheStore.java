@@ -563,8 +563,12 @@ final class CacheStore {
         if (slash >= 0) value = value.substring(slash + 1);
         value = value.replaceAll("[<>:\"/\\\\|?*\\p{Cntrl}]", "_").replaceAll("[. ]+$", "").trim();
         if (value.isBlank()) value = "schematic.litematic";
-        if (!value.toLowerCase().endsWith(".litematic")) value += ".litematic";
-        return value.length() > 180 ? value.substring(0, 170) + ".litematic" : value;
+        String ext = ProjectionFormats.extensionOf(value);
+        if (ext.isEmpty()) {
+            ext = ".litematic";
+            value += ext;
+        }
+        return value.length() > 180 ? value.substring(0, 180 - ext.length()) + ext : value;
     }
 
     private static boolean isPng(Path path) throws IOException {

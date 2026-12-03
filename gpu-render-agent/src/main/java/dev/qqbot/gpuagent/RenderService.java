@@ -432,16 +432,17 @@ final class RenderService implements AutoCloseable {
                 String mode = AgentConfig.normalizeRenderEngine(config.renderEngine);
                 boolean useClient = "client".equals(mode);
                 if ("auto".equals(mode)) {
-                    if (runtime.isAlive(running.slot)) {
+                    LitematicEntityProbe.Result probe = LitematicEntityProbe.inspect(schematic);
+                    if (probe.hasModdedBlocks()) {
+                        useClient = false;
+                        log.accept("检测到模组方块，使用内置平滑光照引擎渲染 " + request.filename());
+                    } else if (runtime.isAlive(running.slot)) {
                         useClient = true;
                         log.accept("MC 客户端常驻就绪，沿用客户端渲染 " + request.filename());
-                    } else {
-                        LitematicEntityProbe.Result probe = LitematicEntityProbe.inspect(schematic);
-                        if (probe.needsClientEngine()) {
-                            useClient = true;
-                            log.accept("检测到实体/可视化方块实体（实体=" + probe.entityCount()
-                                    + "，方块实体=" + probe.visualBlockEntityCount() + "），调度 MC 26.3 客户端渲染 " + request.filename());
-                        }
+                    } else if (probe.needsClientEngine()) {
+                        useClient = true;
+                        log.accept("检测到实体/可视化方块实体（实体=" + probe.entityCount()
+                                + "，方块实体=" + probe.visualBlockEntityCount() + "），调度 MC 26.3 客户端渲染 " + request.filename());
                     }
                 }
                 if (useClient) {
@@ -534,7 +535,12 @@ final class RenderService implements AutoCloseable {
                         .map(rule -> new RuntimeHighlightRule(rule.pattern(), rule.colorArgb()))
                         .toList()
                 : List.of();
-        RuntimeJobPayload payload = new RuntimeJobPayload(jobId, input.toAbsolutePath().normalize().toString(),
+        Path clientInput = input;
+        if (LitematicVersionConverter.isStructureNbt(input)) {
+            clientInput = LitematicVersionConverter.convert(
+                    input, 7, output.getParent().resolve("client-input.litematic"));
+        }
+        RuntimeJobPayload payload = new RuntimeJobPayload(jobId, clientInput.toAbsolutePath().normalize().toString(),
                 output.toAbsolutePath().normalize().toString(), request.views(),
                 hlMode.serialized(), config.blockHighlightDefaultColorArgb(), jobHighlights,
                 config.blockHighlightThicknessFloat(), config.blockHighlightSpreadFloat());

@@ -38,6 +38,79 @@ final class LitematicEntityProbeTest {
         assertEquals(0, result.entityCount());
         assertEquals(2, result.visualBlockEntityCount());
         assertTrue(result.needsClientEngine());
+        assertFalse(result.hasModdedBlocks());
+    }
+
+    @Test
+    void detectsVanillaStructureEntitiesAndKeepsCreateModdedBlueprintsOnStandalone() throws IOException {
+        byte[] vanilla = buildStructureNbt(List.of("minecraft:stone"), List.of("minecraft:armor_stand"), List.of("minecraft:chest"));
+        LitematicEntityProbe.Result vanillaProbe = LitematicEntityProbe.inspect(vanilla);
+        assertFalse(vanillaProbe.hasModdedBlocks());
+        assertEquals(1, vanillaProbe.entityCount());
+        assertEquals(1, vanillaProbe.visualBlockEntityCount());
+        assertTrue(vanillaProbe.needsClientEngine());
+
+        byte[] create = buildStructureNbt(List.of("create:andesite_casing", "create:shaft"), List.of("create:super_glue"), List.of("create:copycat"));
+        LitematicEntityProbe.Result createProbe = LitematicEntityProbe.inspect(create);
+        assertTrue(createProbe.hasModdedBlocks());
+        assertFalse(createProbe.needsClientEngine());
+    }
+
+    @Test
+    void inspectsSpongeSchemEntitiesAndModdedPalettes() throws IOException {
+        byte[] vanillaSchem = buildSpongeSchem("minecraft:stone", "minecraft:armor_stand", "minecraft:white_banner");
+        LitematicEntityProbe.Result vanilla = LitematicEntityProbe.inspect(vanillaSchem);
+        assertFalse(vanilla.hasModdedBlocks());
+        assertEquals(1, vanilla.entityCount());
+        assertEquals(1, vanilla.visualBlockEntityCount());
+        assertTrue(vanilla.needsClientEngine());
+
+        byte[] moddedSchem = buildSpongeSchem("create:shaft[axis=y]", "minecraft:armor_stand", "minecraft:white_banner");
+        LitematicEntityProbe.Result modded = LitematicEntityProbe.inspect(moddedSchem);
+        assertTrue(modded.hasModdedBlocks());
+        assertFalse(modded.needsClientEngine());
+    }
+
+    private static byte[] buildSpongeSchem(String blockKey, String entityId, String beId) throws IOException {
+        ByteArrayOutputStream raw = new ByteArrayOutputStream();
+        try (GZIPOutputStream gzip = new GZIPOutputStream(raw); DataOutputStream out = new DataOutputStream(gzip)) {
+            out.writeByte(10); out.writeUTF("Schematic");
+            out.writeByte(10); out.writeUTF("Palette");
+            out.writeByte(3); out.writeUTF(blockKey); out.writeInt(0);
+            out.writeByte(0);
+            out.writeByte(9); out.writeUTF("BlockEntities"); out.writeByte(10); out.writeInt(1);
+            out.writeByte(8); out.writeUTF("Id"); out.writeUTF(beId); out.writeByte(0);
+            out.writeByte(9); out.writeUTF("Entities"); out.writeByte(10); out.writeInt(1);
+            out.writeByte(8); out.writeUTF("Id"); out.writeUTF(entityId); out.writeByte(0);
+            out.writeByte(0);
+        }
+        return raw.toByteArray();
+    }
+
+    private static byte[] buildStructureNbt(List<String> paletteNames, List<String> entityIds, List<String> beIds) throws IOException {
+        ByteArrayOutputStream raw = new ByteArrayOutputStream();
+        try (GZIPOutputStream gzip = new GZIPOutputStream(raw); DataOutputStream out = new DataOutputStream(gzip)) {
+            out.writeByte(10); out.writeUTF("");
+            out.writeByte(9); out.writeUTF("palette"); out.writeByte(10); out.writeInt(paletteNames.size());
+            for (String name : paletteNames) {
+                out.writeByte(8); out.writeUTF("Name"); out.writeUTF(name); out.writeByte(0);
+            }
+            out.writeByte(9); out.writeUTF("blocks"); out.writeByte(10); out.writeInt(beIds.size());
+            for (String beId : beIds) {
+                out.writeByte(3); out.writeUTF("state"); out.writeInt(0);
+                out.writeByte(10); out.writeUTF("nbt");
+                out.writeByte(8); out.writeUTF("id"); out.writeUTF(beId); out.writeByte(0);
+                out.writeByte(0);
+            }
+            out.writeByte(9); out.writeUTF("entities"); out.writeByte(10); out.writeInt(entityIds.size());
+            for (String entityId : entityIds) {
+                out.writeByte(10); out.writeUTF("nbt");
+                out.writeByte(8); out.writeUTF("id"); out.writeUTF(entityId); out.writeByte(0);
+                out.writeByte(0);
+            }
+            out.writeByte(0);
+        }
+        return raw.toByteArray();
     }
 
     private static byte[] buildLitematic(List<String> entityIds, List<String> tileEntityIds) throws IOException {

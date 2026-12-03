@@ -14,7 +14,7 @@ import java.util.function.Consumer;
 
 public final class Main {
     /** 工具版本号：与 build.gradle 和预发布包名保持一致。 */
-    public static final String VERSION = "0.7.0";
+    public static final String VERSION = "0.8.0";
 
     private Main() {}
 
@@ -159,7 +159,7 @@ public final class Main {
 
     private static void printCliUsageAndExit() {
         System.err.println("用法：java -jar litematic-gpu-agent-" + VERSION
-                + "-all.jar --render|--map-art FILE.litematic --output DIRECTORY [--engine auto|client|standalone] [--highlight block1,block2=#00FFFF] [--highlight-color #FFFFFF] [--highlight-thickness 1.0] [--highlight-spread 3.0]");
+                + "-all.jar --render|--map-art FILE.litematic|.nbt|.schem --output DIRECTORY [--engine auto|client|standalone] [--highlight block1,block2=#00FFFF] [--highlight-color #FFFFFF] [--highlight-thickness 1.0] [--highlight-spread 3.0]");
         System.exit(2);
     }
 
@@ -248,9 +248,9 @@ public final class Main {
         System.out.println("      无桌面启动 Web 管理后台、机器人和渲染服务（默认端口 2618）");
         System.out.println("  java -jar litematic-gpu-agent-" + VERSION + "-all.jar --bot");
         System.out.println("      无桌面启动机器人和渲染服务，不启动 Web 后台");
-        System.out.println("  java -jar litematic-gpu-agent-" + VERSION + "-all.jar --render FILE.litematic --output DIRECTORY [--engine auto|client|standalone] [--highlight block1,block2=#00FFFF]");
-        System.out.println("      使用双引擎或内置平滑光照引擎渲染投影（支持 --highlight 默认白色方块高亮）");
-        System.out.println("  java -jar litematic-gpu-agent-" + VERSION + "-all.jar --map-art FILE.litematic --output DIRECTORY");
+        System.out.println("  java -jar litematic-gpu-agent-" + VERSION + "-all.jar --render FILE.litematic|.nbt|.schem --output DIRECTORY [--engine auto|client|standalone] [--highlight block1,block2=#00FFFF]");
+        System.out.println("      使用双引擎或内置平滑光照引擎渲染投影/结构/机械动力/WorldEdit蓝图（支持 --highlight 默认白色方块高亮）");
+        System.out.println("  java -jar litematic-gpu-agent-" + VERSION + "-all.jar --map-art FILE.litematic|.nbt|.schem --output DIRECTORY");
         System.out.println("      按 Minecraft 方块地图颜色导出俯视像素图（免客户端）");
         System.out.println("  java -jar litematic-gpu-agent-" + VERSION + "-all.jar --audit-block-items --output FILE.json");
         System.out.println("      导出内置方块与物品对应关系映射表");

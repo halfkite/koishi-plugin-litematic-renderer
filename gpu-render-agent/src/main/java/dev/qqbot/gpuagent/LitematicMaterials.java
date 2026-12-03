@@ -110,23 +110,147 @@ final class LitematicMaterials {
         source.reset();
         InputStream decoded = first == 0x1f && second == 0x8b ? new GZIPInputStream(source) : source;
         Counts counts = new Counts();
+        MaterialScan scan = new MaterialScan();
         try (DataInputStream input = new DataInputStream(decoded)) {
             if (input.readUnsignedByte() != 10) throw new IOException("NBT 根标签不是 Compound");
             readString(input);
-            for (;;) {
-                int type = input.readUnsignedByte();
-                if (type == 0) break;
-                String name = readString(input);
-                if ("Regions".equals(name) && type == 10) readRegions(input, counts);
-                else skipPayload(input, type, 0);
-            }
+            readMaterialCompound(input, counts, scan, false);
         } catch (EOFException error) {
             throw new IOException("投影 NBT 不完整", error);
+        }
+        if (scan.structurePalette != null && !scan.structureStateCounts.isEmpty()) {
+            for (Map.Entry<Integer, Long> entry : scan.structureStateCounts.entrySet()) {
+                int idx = entry.getKey();
+                if (idx < 0 || idx >= scan.structurePalette.size()) continue;
+                BlockState state = scan.structurePalette.get(idx);
+                if ("minecraft:structure_void".equals(state.id()) || "structure_void".equals(state.id())) continue;
+                counts.addBlock(state, entry.getValue());
+            }
+        }
+        if (!scan.spongePalette.isEmpty() && !scan.spongeStateCounts.isEmpty()) {
+            for (Map.Entry<Integer, Long> entry : scan.spongeStateCounts.entrySet()) {
+                BlockState state = scan.spongePalette.get(entry.getKey());
+                if (state == null || "minecraft:structure_void".equals(state.id()) || "structure_void".equals(state.id())) continue;
+                counts.addBlock(state, entry.getValue());
+            }
         }
         return new Report(sorted(counts.blocks), sorted(counts.containerItems), sorted(counts.waterloggedBlocks),
                 counts.waterBlockCount, counts.lavaCauldronCount, sorted(counts.nonItemBlocks),
                 counts.oldChainBlocks, counts.newChainBlocks,
                 counts.oldChainContainerItems, counts.newChainContainerItems);
+    }
+
+    private static final class MaterialScan {
+        List<BlockState> structurePalette;
+        final Map<Integer, Long> structureStateCounts = new HashMap<>();
+        final Map<Integer, BlockState> spongePalette = new HashMap<>();
+        final Map<Integer, Long> spongeStateCounts = new HashMap<>();
+    }
+
+    private static void readMaterialCompound(DataInputStream input, Counts counts, MaterialScan scan,
+                                             boolean insideSpongeBlocks) throws IOException {
+        for (;;) {
+            int type = input.readUnsignedByte();
+            if (type == 0) return;
+            String name = readString(input);
+            if ("Regions".equals(name) && type == 10) readRegions(input, counts);
+            else if ("palette".equals(name) && type == 9) scan.structurePalette = readPalette(input);
+            else if ("palettes".equals(name) && type == 9) {
+                List<BlockState> firstPalette = readFirstPalette(input);
+                if (scan.structurePalette == null) scan.structurePalette = firstPalette;
+            } else if ("blocks".equals(name) && type == 9) readStructureBlocks(input, scan.structureStateCounts, counts);
+            else if ("Schematic".equals(name) && type == 10) readMaterialCompound(input, counts, scan, false);
+            else if ("Blocks".equals(name) && type == 10) readMaterialCompound(input, counts, scan, true);
+            else if ("Palette".equals(name) && type == 10) readSpongePalette(input, scan.spongePalette);
+            else if ("BlockData".equals(name) && type == 7) readSpongeBlockDataCounts(input, scan.spongeStateCounts);
+            else if ("Data".equals(name) && insideSpongeBlocks && type == 7) readSpongeBlockDataCounts(input, scan.spongeStateCounts);
+            else if (("BlockEntities".equals(name) || "TileEntities".equals(name)) && type == 9) readBlockEntities(input, counts);
+            else skipPayload(input, type, 0);
+        }
+    }
+
+    private static void readSpongePalette(DataInputStream input, Map<Integer, BlockState> palette) throws IOException {
+        for (;;) {
+            int type = input.readUnsignedByte();
+            if (type == 0) return;
+            String rawBlock = readString(input);
+            if (isNumber(type)) {
+                int idx = (int) readNumber(input, type);
+                int bracket = rawBlock.indexOf('[');
+                String id = bracket >= 0 ? rawBlock.substring(0, bracket).trim() : rawBlock.trim();
+                boolean waterlogged = bracket >= 0 && rawBlock.toLowerCase(java.util.Locale.ROOT).contains("waterlogged=true");
+                palette.put(idx, new BlockState(id, waterlogged));
+            } else {
+                skipPayload(input, type, 0);
+            }
+        }
+    }
+
+    private static void readSpongeBlockDataCounts(DataInputStream input, Map<Integer, Long> stateCounts) throws IOException {
+        int length = readLength(input, Integer.MAX_VALUE, "Sponge 方块数据");
+        long[] fast = new long[4096];
+        int value = 0;
+        int shift = 0;
+        byte[] buf = new byte[Math.min(65536, Math.max(1, length))];
+        int remaining = length;
+        while (remaining > 0) {
+            int chunk = Math.min(remaining, buf.length);
+            input.readFully(buf, 0, chunk);
+            remaining -= chunk;
+            for (int i = 0; i < chunk; i++) {
+                int b = buf[i] & 0xFF;
+                value |= (b & 0x7F) << shift;
+                if ((b & 0x80) == 0) {
+                    if (value >= 0 && value < fast.length) fast[value]++;
+                    else stateCounts.merge(value, 1L, Long::sum);
+                    value = 0;
+                    shift = 0;
+                } else {
+                    shift += 7;
+                    if (shift > 35) throw new IOException("Sponge 方块数据 VarInt 非法");
+                }
+            }
+        }
+        for (int i = 0; i < fast.length; i++) {
+            if (fast[i] > 0) stateCounts.merge(i, fast[i], Long::sum);
+        }
+    }
+
+    private static List<BlockState> readFirstPalette(DataInputStream input) throws IOException {
+        int elemType = input.readUnsignedByte();
+        int length = readLength(input, MAX_LIST_LENGTH, "多调色板列表");
+        List<BlockState> first = null;
+        for (int i = 0; i < length; i++) {
+            if (i == 0 && elemType == 9) first = readPalette(input);
+            else skipPayload(input, elemType, 0);
+        }
+        return first;
+    }
+
+    private static void readStructureBlocks(DataInputStream input, Map<Integer, Long> stateCounts,
+                                            Counts counts) throws IOException {
+        int elemType = input.readUnsignedByte();
+        int length = readLength(input, MAX_LIST_LENGTH, "结构方块列表");
+        for (int i = 0; i < length; i++) {
+            if (elemType == 10) {
+                Integer stateIdx = null;
+                for (;;) {
+                    int type = input.readUnsignedByte();
+                    if (type == 0) break;
+                    String key = readString(input);
+                    if ("state".equals(key) && isNumber(type)) {
+                        stateIdx = (int) readNumber(input, type);
+                    } else if ("nbt".equals(key) && type == 10) {
+                        readBlockEntity(input, counts, 0);
+                    } else {
+                        skipPayload(input, type, 0);
+                    }
+                }
+                if (stateIdx != null) stateCounts.merge(stateIdx, 1L, Long::sum);
+            } else {
+                skipPayload(input, elemType, 0);
+            }
+        }
     }
 
     private static void readRegions(DataInputStream input, Counts counts) throws IOException {
@@ -364,6 +488,21 @@ final class LitematicMaterials {
     }
 
     private static void readBlockEntity(DataInputStream input, Counts counts, int depth) throws IOException {
+        if (depth > 32) { skipPayload(input, 10, depth); return; }
+        for (;;) {
+            int type = input.readUnsignedByte();
+            if (type == 0) return;
+            String name = readString(input);
+            if ("Items".equals(name) && type == 9) readItemList(input, counts, depth + 1);
+            else if ("Data".equals(name) && type == 10) readBlockEntity(input, counts, depth + 1);
+            else if (("Inventory".equals(name) || "InputItems".equals(name) || "OutputItems".equals(name)) && type == 10) {
+                readNestedInventoryCompound(input, counts, depth + 1);
+            } else skipPayload(input, type, depth + 1);
+        }
+    }
+
+    private static void readNestedInventoryCompound(DataInputStream input, Counts counts, int depth) throws IOException {
+        if (depth > 32) { skipPayload(input, 10, depth); return; }
         for (;;) {
             int type = input.readUnsignedByte();
             if (type == 0) return;

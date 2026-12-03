@@ -71,13 +71,21 @@ final class ResourcePackManager {
         if (!Files.isDirectory(directory)) return;
         try (var files = Files.list(directory)) {
             output.addAll(files.filter(Files::isRegularFile)
-                    .filter(path -> path.getFileName().toString().toLowerCase(java.util.Locale.ROOT).endsWith(".zip"))
+                    .filter(path -> isSupportedPackArchiveName(path.getFileName().toString()))
                     .toList());
         }
     }
 
+    private static boolean isSupportedPackArchiveName(String name) {
+        String lower = name == null ? "" : name.toLowerCase(java.util.Locale.ROOT);
+        return lower.endsWith(".zip") || lower.endsWith(".jar");
+    }
+
     private static boolean isResourcePack(Path path) {
-        try (ZipFile zip = new ZipFile(path.toFile())) { return zip.getEntry("pack.mcmeta") != null; }
+        try (ZipFile zip = new ZipFile(path.toFile())) {
+            return zip.getEntry("pack.mcmeta") != null
+                    || zip.stream().anyMatch(entry -> entry.getName().startsWith("assets/"));
+        }
         catch (IOException ignored) { return false; }
     }
 
@@ -150,6 +158,7 @@ final class ResourcePackManager {
             var entry = entries.get(index);
             if (entry == null || !entry.enabled()) continue;
             Path source = Path.of(entry.path()).toAbsolutePath().normalize();
+            if (!isClientZipPack(source)) continue;
             String targetName = "%03d-%s-%s".formatted(index, sha256(source).substring(0, 12),
                     source.getFileName().toString().replaceAll("[^A-Za-z0-9._-]", "_"));
             enabled.add("file/" + targetName);
@@ -183,12 +192,28 @@ final class ResourcePackManager {
         return HexFormat.of().formatHex(digest.digest());
     }
 
-    private static void validate(Path path) throws IOException {
-        if (!Files.isRegularFile(path) || !path.getFileName().toString().toLowerCase().endsWith(".zip")) {
-            throw new IOException("资源包必须是可读取的 ZIP：" + path);
+    private static boolean isClientZipPack(Path path) {
+        if (path == null || !Files.isRegularFile(path)
+                || !path.getFileName().toString().toLowerCase(java.util.Locale.ROOT).endsWith(".zip")) {
+            return false;
         }
         try (ZipFile zip = new ZipFile(path.toFile())) {
-            if (zip.getEntry("pack.mcmeta") == null) throw new IOException("资源包缺少 pack.mcmeta：" + path.getFileName());
+            return zip.getEntry("pack.mcmeta") != null;
+        } catch (IOException ignored) {
+            return false;
+        }
+    }
+
+    private static void validate(Path path) throws IOException {
+        if (!Files.isRegularFile(path) || !isSupportedPackArchiveName(path.getFileName().toString())) {
+            throw new IOException("资源包必须是可读取的 ZIP 或模组 JAR：" + path);
+        }
+        try (ZipFile zip = new ZipFile(path.toFile())) {
+            boolean hasMcmeta = zip.getEntry("pack.mcmeta") != null;
+            boolean hasAssets = zip.stream().anyMatch(entry -> entry.getName().startsWith("assets/"));
+            if (!hasMcmeta && !hasAssets) {
+                throw new IOException("资源包或模组 JAR 缺少 pack.mcmeta 与 assets 目录：" + path.getFileName());
+            }
         }
     }
 }

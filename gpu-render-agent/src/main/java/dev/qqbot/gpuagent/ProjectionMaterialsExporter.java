@@ -54,7 +54,11 @@ final class ProjectionMaterialsExporter {
         rows.add(row("方块数", number(metadata == null ? null : metadata.totalBlocks())));
         rows.add(row("体积", number(metadata == null ? null : metadata.totalVolume())));
         rows.add(row("尺寸", size(metadata == null ? null : metadata.size())));
-        rows.add(row("Litematic 版本", number(metadata == null ? null : metadata.litematicVersion())));
+        if (metadata != null && metadata.format() != ProjectionFormats.Format.LITEMATIC) {
+            rows.add(row("结构格式", metadata.format().displayName()));
+        } else {
+            rows.add(row("Litematic 版本", number(metadata == null ? null : metadata.litematicVersion())));
+        }
         rows.add(row("游戏版本", metadata == null ? "未知" : known(metadata.minecraftVersion())));
         rows.add(row("数据版本", number(metadata == null ? null : metadata.minecraftDataVersion())));
         rows.add(row("投影材料种类", Integer.toString(report.blocks().size())));
@@ -344,6 +348,6 @@ final class ProjectionMaterialsExporter {
 
     private static String displayName(String value) {
         if (value == null || value.isBlank()) return "unnamed";
-        return value.replaceFirst("(?i)\\.litematic$", "");
+        return value.replaceFirst("(?i)\\.(litematic|nbt|schem)$", "");
     }
 }

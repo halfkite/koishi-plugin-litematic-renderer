@@ -253,6 +253,7 @@ export interface LitematicMetadata {
   litematicVersion?: number
   minecraftDataVersion?: number
   minecraftVersion?: string
+  structureFormat?: 'litematic' | 'vanilla-structure' | 'create-blueprint' | 'sponge-schematic'
 }
 
 type OfficialProxyConfig = Pick<Config,
@@ -873,16 +874,21 @@ export function apply(ctx: Context, config: Config) {
     return next()
   })
 
-  ctx.command('litematic.render <url:string>', '渲染可直接下载的 .litematic 文件')
+  ctx.command('litematic.render <url:string>', '渲染可直接下载的 .litematic / .nbt / .schem 文件')
     .action(async ({ session }, url) => {
-      if (!url) return '请提供 .litematic 文件的直链。'
+      if (!url) return '请提供 .litematic、.nbt 或 .schem 文件的直链。'
       if (!session) return '此命令只能在消息会话中执行。'
       if (!canRenderInSession(session, config.allowPrivateRender)) return '单人对话渲染未开启，请在插件发送设置中启用。'
       if (!isGroupAllowed(config, session.guildId)) return `本群未开启投影渲染。如需开启，请将群 ID ${session.guildId} 加入插件的白名单。`
       const limitBytes = (session.isDirect ? config.privateMaxFileSize : config.maxFileSize) * 1024
       try {
         const sendOptions = resolveSendOptions(config, session.guildId)
-        const result = await render(url, 'schematic.litematic', undefined, sendOptions.sixFaceOverview, undefined, limitBytes)
+        let urlFilename = 'schematic.litematic'
+        try {
+          const parsedName = basename(new URL(url).pathname)
+          if (isSupportedSchematicName(parsedName)) urlFilename = parsedName
+        } catch { }
+        const result = await render(url, urlFilename, undefined, sendOptions.sixFaceOverview, undefined, limitBytes)
         await sendImages(session, result.images, result.metadata,
           result.forceSeparateImages ? { ...sendOptions, imageSendLayout: 'separate' } : sendOptions,
           result.projectionName, message => logger.warn(message))
@@ -995,9 +1001,18 @@ async function searchCachedProjections(cacheDirectory: string, keyword: string, 
     if (!projectionName.toLocaleLowerCase().includes(query)) continue
     const resolvedDirectory = resolve(directory)
     const candidatePath = resolve(resolvedDirectory, storedName || `${projectionName}.litematic`)
-    const projectionPath = dirname(candidatePath).toLocaleLowerCase() === resolvedDirectory.toLocaleLowerCase()
+    let projectionPath = dirname(candidatePath).toLocaleLowerCase() === resolvedDirectory.toLocaleLowerCase()
       ? candidatePath
       : join(resolvedDirectory, `${projectionName}.litematic`)
+    if (!(await exists(projectionPath)) && !storedName) {
+      for (const fallbackExt of ['.nbt', '.schem']) {
+        const candidate = join(resolvedDirectory, `${projectionName}${fallbackExt}`)
+        if (await exists(candidate)) {
+          projectionPath = candidate
+          break
+        }
+      }
+    }
     if (!(await exists(projectionPath))) continue
     const images: ImageResult[] = []
     for (const name of ['isometric.png', 'isometric-reverse.png', 'six-faces.png']) {
@@ -1189,8 +1204,13 @@ export function cacheNameSegment(filename: string) {
   return (name || 'schematic').slice(0, 80)
 }
 
+function isSupportedSchematicName(filename: string | undefined) {
+  const ext = extname((filename ?? '').split(/[?#]/, 1)[0]).toLowerCase()
+  return ext === '.litematic' || ext === '.nbt' || ext === '.schem'
+}
+
 function projectionNameFromFilename(filename: string) {
-  return basename(filename || 'schematic.litematic').replace(/\.litematic$/i, '').trim() || 'schematic'
+  return basename(filename || 'schematic.litematic').replace(/\.(litematic|nbt|schem)$/i, '').trim() || 'schematic'
 }
 
 async function cachedProjectionFilename(directory: string, requested: string) {
@@ -1199,7 +1219,7 @@ async function cachedProjectionFilename(directory: string, requested: string) {
   const raw = basename(requested || 'schematic.litematic')
   const safe = raw.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').replace(/[. ]+$/g, '').trim()
   const result = safe || 'schematic.litematic'
-  return result.toLowerCase().endsWith('.litematic') ? result : `${result}.litematic`
+  return isSupportedSchematicName(result) ? result : `${result}.litematic`
 }
 
 async function writeUnifiedCacheMetadata(directory: string, metadata: CacheMetadata) {
@@ -1367,7 +1387,7 @@ function fileElements(session: Pick<Session, 'elements' | 'content'>) {
 export function findLitematicFile(session: Pick<Session, 'elements' | 'content'>): FileElement | undefined {
   const elements = fileElements(session).filter((element: any) => element.type === 'file')
   const matching = elements.find((element: any) => {
-    return extname(fileName(element.attrs as FileElement) ?? '').toLowerCase() === '.litematic'
+    return isSupportedSchematicName(fileName(element.attrs as FileElement))
   })
   if (matching?.attrs) return matching.attrs as FileElement
 
@@ -1417,10 +1437,10 @@ function findLitematicInFilePayload(value: unknown, seen = new Set<object>(), de
   const object = value as Record<string, unknown>
   const candidate = object as FileElement
   const nested = candidate.file && typeof candidate.file === 'object' ? candidate.file as FileElement : undefined
-  if (nested && fileName(nested) && extname(fileName(nested)!).toLowerCase() === '.litematic') {
+  if (nested && fileName(nested) && isSupportedSchematicName(fileName(nested))) {
     return { ...nested, id: nested.id ?? candidate.id, file_id: nested.file_id ?? candidate.file_id, fileId: nested.fileId ?? candidate.fileId, busid: nested.busid ?? candidate.busid }
   }
-  if (fileName(candidate) && extname(fileName(candidate)!).toLowerCase() === '.litematic') return candidate
+  if (fileName(candidate) && isSupportedSchematicName(fileName(candidate))) return candidate
   for (const [key, child] of Object.entries(object)) {
     if (!child || typeof child !== 'object') continue
     if (/file|upload|message|data|event/i.test(key)) {
@@ -1433,9 +1453,9 @@ function findLitematicInFilePayload(value: unknown, seen = new Set<object>(), de
 
 function inferLitematicName(content: string | undefined) {
   if (!content) return undefined
-  const marked = content.match(/(?:file|\u6587\u4ef6)\s+(.+?\.litematic)(?=$|[\]\u3011\r\n])/i)
+  const marked = content.match(/(?:file|\u6587\u4ef6)\s+(.+?\.(?:litematic|nbt|schem))(?=$|[\]\u3011\r\n])/i)
   if (marked?.[1]) return marked[1].trim()
-  const plain = content.match(/([^\s\]\u3011<>"']+\.litematic)(?=$|[\s\]\u3011])/i)
+  const plain = content.match(/([^\s\]\u3011<>"']+\.(?:litematic|nbt|schem))(?=$|[\s\]\u3011])/i)
   return plain?.[1]?.trim()
 }
 
@@ -2096,7 +2116,7 @@ class NbtReader {
       case 6: return this.double()
       case 7: { const count = this.int(); const result = this.data.subarray(this.offset, this.offset + count); this.offset += count; return result }
       case 8: return this.text()
-      case 9: { const element = this.ubyte(), count = this.int(); return Array.from({ length: count }, () => this.value(element)) }
+      case 9: { const element = this.ubyte(), count = Math.max(0, this.int()); return Array.from({ length: count }, () => this.value(element)) }
       case 10: { const result: Record<string, unknown> = {}; for (;;) { const child = this.ubyte(); if (!child) return result; result[this.text()] = this.value(child) } }
       case 11: { const count = this.int(); return Array.from({ length: count }, () => this.int()) }
       case 12: { const count = this.int(); return Array.from({ length: count }, () => this.long()) }
@@ -2134,6 +2154,19 @@ const MINECRAFT_DATA_VERSIONS = new Map<number, string>([
   [3117, '1.19.1'],
   [3105, '1.19'],
   [2975, '1.18.2'],
+  [2865, '1.18.1'],
+  [2860, '1.18'],
+  [2730, '1.17.1'],
+  [2724, '1.17'],
+  [2586, '1.16.5'],
+  [2584, '1.16.4'],
+  [2580, '1.16.3'],
+  [2578, '1.16.2'],
+  [2567, '1.16.1'],
+  [2566, '1.16'],
+  [2230, '1.15.2'],
+  [1976, '1.14.4'],
+  [1631, '1.13.2'],
 ])
 
 function readLitematicRoot(data: Buffer) {
@@ -2194,19 +2227,156 @@ function formatCreatedAt(value: number | undefined) {
   return `${values.year}-${values.month}-${values.day} ${values.hour}:${values.minute}:${values.second}`
 }
 
+function structurePaletteList(root: Record<string, unknown>): Array<Record<string, unknown>> | undefined {
+  if (Array.isArray(root.palette)) return root.palette as Array<Record<string, unknown>>
+  if (Array.isArray(root.palettes) && Array.isArray(root.palettes[0])) {
+    return root.palettes[0] as Array<Record<string, unknown>>
+  }
+}
+
+function isStructureAir(name: unknown): boolean {
+  return name === 'minecraft:air' || name === 'minecraft:cave_air'
+    || name === 'minecraft:void_air' || name === 'minecraft:structure_void'
+    || name === 'air' || name === 'cave_air' || name === 'void_air' || name === 'structure_void'
+}
+
+function unwrapSpongeSchematic(root: Record<string, unknown>): Record<string, unknown> | undefined {
+  if (compoundValue(root.Regions)) return undefined
+  const wrapped = compoundValue(root.Schematic)
+  const candidate = wrapped ?? root
+  const width = numericValue(candidate.Width)
+  const height = numericValue(candidate.Height)
+  const length = numericValue(candidate.Length)
+  if (width == null || height == null || length == null) return undefined
+  if (compoundValue(candidate.Palette) && Buffer.isBuffer(candidate.BlockData)) return candidate
+  const blocks = compoundValue(candidate.Blocks)
+  if (blocks && compoundValue(blocks.Palette) && Buffer.isBuffer(blocks.Data)) return candidate
+  return undefined
+}
+
+function spongePaletteByIndex(palette: Record<string, unknown>): Map<number, string> {
+  const result = new Map<number, string>()
+  for (const [rawBlock, rawIndex] of Object.entries(palette)) {
+    const idx = numericValue(rawIndex)
+    if (idx == null) continue
+    const bracket = rawBlock.indexOf('[')
+    const name = (bracket >= 0 ? rawBlock.slice(0, bracket) : rawBlock).trim()
+    result.set(idx, name)
+  }
+  return result
+}
+
+function countSpongeNonAirBlocks(paletteMap: Map<number, string>, data: Buffer, totalLimit: number): number {
+  let count = 0
+  let decoded = 0
+  let offset = 0
+  while (offset < data.length && decoded < totalLimit) {
+    let idx = 0
+    let shift = 0
+    while (offset < data.length) {
+      const b = data[offset++]
+      idx |= (b & 0x7f) << shift
+      if ((b & 0x80) === 0) break
+      shift += 7
+      if (shift > 35) return count
+    }
+    decoded++
+    const name = paletteMap.get(idx)
+    if (name && !isStructureAir(name)) count++
+  }
+  return count
+}
+
 export function parseLitematicMetadata(data: Buffer): LitematicMetadata {
   const root = readLitematicRoot(data)
-  const metadata = compoundValue(root.Metadata) ?? {}
-  const minecraftDataVersion = numericValue(root.MinecraftDataVersion)
+  if (compoundValue(root.Regions)) {
+    const metadata = compoundValue(root.Metadata) ?? {}
+    const minecraftDataVersion = numericValue(root.MinecraftDataVersion)
+    return {
+      author: typeof metadata.Author === 'string' && metadata.Author.trim() ? metadata.Author.trim() : '未知',
+      createdAt: formatCreatedAt(numericValue(metadata.TimeCreated)),
+      totalBlocks: numericValue(metadata.TotalBlocks),
+      totalVolume: numericValue(metadata.TotalVolume),
+      size: readMetadataSize(root, metadata),
+      litematicVersion: numericValue(root.Version),
+      minecraftDataVersion,
+      minecraftVersion: minecraftDataVersion == null ? undefined : MINECRAFT_DATA_VERSIONS.get(minecraftDataVersion),
+    }
+  }
+  const sponge = unwrapSpongeSchematic(root)
+  if (sponge) {
+    const width = Math.abs(numericValue(sponge.Width)!) & 0xffff || Math.abs(numericValue(sponge.Width)!)
+    const height = Math.abs(numericValue(sponge.Height)!) & 0xffff || Math.abs(numericValue(sponge.Height)!)
+    const length = Math.abs(numericValue(sponge.Length)!) & 0xffff || Math.abs(numericValue(sponge.Length)!)
+    const metadata = compoundValue(sponge.Metadata) ?? {}
+    const blocksSection = compoundValue(sponge.Blocks) ?? sponge
+    const paletteObj = compoundValue(blocksSection.Palette)
+    const blockData = Buffer.isBuffer(blocksSection.BlockData) ? blocksSection.BlockData
+      : Buffer.isBuffer(blocksSection.Data) ? blocksSection.Data : undefined
+    const totalVolume = width > 0 && height > 0 && length > 0 ? width * height * length : undefined
+    const totalBlocks = paletteObj && blockData && totalVolume != null
+      ? countSpongeNonAirBlocks(spongePaletteByIndex(paletteObj), blockData, totalVolume) : undefined
+    const minecraftDataVersion = numericValue(sponge.DataVersion) ?? numericValue(root.DataVersion)
+    return {
+      author: typeof metadata.Author === 'string' && metadata.Author.trim() ? metadata.Author.trim() : '未知',
+      createdAt: formatCreatedAt(numericValue(metadata.Date) ?? numericValue(metadata.TimeCreated)),
+      totalBlocks,
+      totalVolume,
+      size: width > 0 && height > 0 && length > 0 ? [width, height, length] : undefined,
+      minecraftDataVersion,
+      minecraftVersion: minecraftDataVersion == null ? undefined : MINECRAFT_DATA_VERSIONS.get(minecraftDataVersion),
+      structureFormat: 'sponge-schematic',
+    }
+  }
+  const palette = structurePaletteList(root)
+  const blocks = Array.isArray(root.blocks) ? root.blocks as Array<Record<string, unknown>> : undefined
+  const entities = Array.isArray(root.entities) ? root.entities as Array<Record<string, unknown>> : undefined
+  const rawSize = Array.isArray(root.size) && root.size.length >= 3
+    ? [numericValue(root.size[0]), numericValue(root.size[1]), numericValue(root.size[2])] : undefined
+  const size = rawSize && rawSize.every(v => v != null)
+    ? [Math.abs(rawSize[0]!), Math.abs(rawSize[1]!), Math.abs(rawSize[2]!)] as [number, number, number]
+    : undefined
+  const totalVolume = size ? size[0] * size[1] * size[2] : undefined
+  let hasCreate = false
+  if (palette) {
+    for (const entry of palette) {
+      if (typeof entry?.Name === 'string' && entry.Name.toLowerCase().startsWith('create:')) {
+        hasCreate = true
+        break
+      }
+    }
+  }
+  let totalBlocks: number | undefined
+  if (blocks) {
+    let count = 0
+    for (const block of blocks) {
+      const idx = numericValue(block?.state)
+      const blockName = idx != null && palette ? palette[idx]?.Name : undefined
+      if (!isStructureAir(blockName)) count++
+      const beId = compoundValue(block?.nbt)?.id
+      if (typeof beId === 'string' && beId.toLowerCase().startsWith('create:')) hasCreate = true
+    }
+    totalBlocks = count
+  }
+  if (!hasCreate && entities) {
+    for (const entity of entities) {
+      const eId = compoundValue(entity?.nbt)?.id
+      if (typeof eId === 'string' && eId.toLowerCase().startsWith('create:')) {
+        hasCreate = true
+        break
+      }
+    }
+  }
+  const minecraftDataVersion = numericValue(root.DataVersion)
   return {
-    author: typeof metadata.Author === 'string' && metadata.Author.trim() ? metadata.Author.trim() : '未知',
-    createdAt: formatCreatedAt(numericValue(metadata.TimeCreated)),
-    totalBlocks: numericValue(metadata.TotalBlocks),
-    totalVolume: numericValue(metadata.TotalVolume),
-    size: readMetadataSize(root, metadata),
-    litematicVersion: numericValue(root.Version),
+    author: typeof root.author === 'string' && root.author.trim() ? root.author.trim() : '未知',
+    createdAt: '未知',
+    totalBlocks,
+    totalVolume,
+    size,
     minecraftDataVersion,
     minecraftVersion: minecraftDataVersion == null ? undefined : MINECRAFT_DATA_VERSIONS.get(minecraftDataVersion),
+    structureFormat: hasCreate ? 'create-blueprint' : 'vanilla-structure',
   }
 }
 
@@ -2225,6 +2395,13 @@ export function formatLitematicMetadata(metadata: LitematicMetadata, filename?: 
   const volume = metadata.totalVolume == null ? '未知' : String(metadata.totalVolume)
   const size = metadata.size?.join(' × ') ?? '未知'
   const litematicVersion = metadata.litematicVersion == null ? '未知' : String(metadata.litematicVersion)
+  const versionLine = metadata.structureFormat === 'create-blueprint'
+    ? '结构格式：机械动力蓝图 (.nbt)'
+    : metadata.structureFormat === 'vanilla-structure'
+      ? '结构格式：原版结构 (.nbt)'
+      : metadata.structureFormat === 'sponge-schematic'
+        ? '结构格式：WorldEdit 蓝图 (.schem)'
+        : `Litematic 版本：${litematicVersion}`
   const gameVersion = metadata.minecraftVersion ?? '未知'
   const dataVersion = metadata.minecraftDataVersion == null ? '' : `（数据版本：${metadata.minecraftDataVersion}）`
   const projectionName = typeof filename === 'string' && filename.trim()
@@ -2236,7 +2413,7 @@ export function formatLitematicMetadata(metadata: LitematicMetadata, filename?: 
     ...(options.showCreatedAt !== false ? [`创建时间：${metadata.createdAt}`] : []),
     ...(options.showBlockStats !== false ? [`方块数/体积：${blocks}/${volume}`] : []),
     ...(options.showSize !== false ? [`尺寸：${size}`] : []),
-    ...(options.showLitematicVersion !== false ? [`Litematic 版本：${litematicVersion}`] : []),
+    ...(options.showLitematicVersion !== false ? [versionLine] : []),
     ...(options.showGameVersion !== false ? [`游戏版本：${gameVersion}${dataVersion}`] : []),
   ].join('\n')
 }
@@ -2244,10 +2421,58 @@ export function formatLitematicMetadata(metadata: LitematicMetadata, filename?: 
 export function parseLitematic(data: Buffer) {
   const root = readLitematicRoot(data)
   const regions = root.Regions as Record<string, Record<string, unknown>> | undefined
-  if (!regions || typeof regions !== 'object') throw new Error('文件不含 Litematica Regions 数据')
+  if (regions && typeof regions === 'object') {
+    const blocks: Block[] = []
+    for (const region of Object.values(regions)) parseRegion(region, blocks)
+    if (!blocks.length) throw new Error('投影中没有非空气方块')
+    return blocks
+  }
+  const sponge = unwrapSpongeSchematic(root)
+  if (sponge) {
+    const width = numericValue(sponge.Width)!
+    const height = numericValue(sponge.Height)!
+    const length = numericValue(sponge.Length)!
+    const blocksSection = compoundValue(sponge.Blocks) ?? sponge
+    const paletteObj = compoundValue(blocksSection.Palette)!
+    const blockData = (Buffer.isBuffer(blocksSection.BlockData) ? blocksSection.BlockData : blocksSection.Data) as Buffer
+    const paletteMap = spongePaletteByIndex(paletteObj)
+    const blocks: Block[] = []
+    const total = width * height * length
+    const slice = width * length
+    let offset = 0
+    for (let index = 0; index < total && offset < blockData.length; index++) {
+      let paletteIndex = 0
+      let shift = 0
+      while (offset < blockData.length) {
+        const b = blockData[offset++]
+        paletteIndex |= (b & 0x7f) << shift
+        if ((b & 0x80) === 0) break
+        shift += 7
+      }
+      const name = paletteMap.get(paletteIndex)
+      if (!name || isStructureAir(name)) continue
+      const x = index % width
+      const z = Math.floor(index / width) % length
+      const y = Math.floor(index / slice)
+      blocks.push({ x, y, z, name })
+    }
+    if (!blocks.length) throw new Error('蓝图文件中没有非空气方块')
+    return blocks
+  }
+  const palette = structurePaletteList(root)
+  const rawBlocks = Array.isArray(root.blocks) ? root.blocks as Array<Record<string, unknown>> : undefined
+  if (!palette || !rawBlocks) throw new Error('文件不含 Litematica Regions、Sponge Schematic 或原版结构 blocks/palette 数据')
   const blocks: Block[] = []
-  for (const region of Object.values(regions)) parseRegion(region, blocks)
-  if (!blocks.length) throw new Error('投影中没有非空气方块')
+  for (const entry of rawBlocks) {
+    const pos = Array.isArray(entry?.pos) ? entry.pos : undefined
+    const stateIdx = numericValue(entry?.state)
+    if (!pos || pos.length < 3 || stateIdx == null) continue
+    const x = numericValue(pos[0]), y = numericValue(pos[1]), z = numericValue(pos[2])
+    const blockName = palette[stateIdx]?.Name
+    if (x == null || y == null || z == null || typeof blockName !== 'string' || isStructureAir(blockName)) continue
+    blocks.push({ x, y, z, name: blockName })
+  }
+  if (!blocks.length) throw new Error('结构文件中没有非空气方块')
   return blocks
 }
 

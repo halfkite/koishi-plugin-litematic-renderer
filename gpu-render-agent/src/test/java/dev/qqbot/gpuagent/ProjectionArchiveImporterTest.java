@@ -47,28 +47,36 @@ class ProjectionArchiveImporterTest {
             Path sourceCache = root.resolve("source-cache");
             Path first = sourceCache.resolve("0".repeat(64));
             Path second = sourceCache.resolve("1".repeat(64));
+            Path third = sourceCache.resolve("2".repeat(64));
+            Path fourth = sourceCache.resolve("3".repeat(64));
             Files.createDirectories(first);
             Files.createDirectories(second);
+            Files.createDirectories(third);
+            Files.createDirectories(fourth);
             Files.write(first.resolve("建筑.litematic"), new byte[] {10, 0, 0, 0});
             Files.write(second.resolve("建筑.litematic"), new byte[] {10, 0, 0, 0, 0});
+            Files.write(third.resolve("机械动力.nbt"), new byte[] {10, 0, 0, 1, 0});
+            Files.write(fourth.resolve("冰堡.schem"), new byte[] {10, 0, 0, 2, 0});
             Path archive = ProjectionArchiveExporter.export(sourceCache, false);
 
             AgentConfig config = new AgentConfig();
             config.cacheDirectory = root.resolve("target-cache").toString();
             CacheStore store = new CacheStore(root, config, ignored -> {});
             ProjectionArchiveImporter.ImportResult result = ProjectionArchiveImporter.importArchive(archive, store);
-            assertEquals(2, result.importedCount());
+            assertEquals(4, result.importedCount());
             assertEquals(0, result.existingFiles());
+            assertTrue(result.importedFiles().stream().anyMatch(path -> path.getFileName().toString().equals("机械动力.nbt")));
+            assertTrue(result.importedFiles().stream().anyMatch(path -> path.getFileName().toString().equals("冰堡.schem")));
             assertTrue(result.importedFiles().stream().allMatch(path -> path.startsWith(store.directory())));
             assertTrue(result.importedFiles().stream().allMatch(path -> Files.isRegularFile(path)));
             assertTrue(result.importedFiles().stream().allMatch(path -> Files.isRegularFile(path.resolveSibling("about.json5"))));
             assertTrue(result.importedFiles().stream().noneMatch(path -> Files.exists(path.resolveSibling("isometric.png"))));
             assertTrue(Files.isRegularFile(store.directory().resolve(ProjectionCacheIndex.NAME)));
-            assertEquals(2, ProjectionCacheIndex.read(store.directory()).size());
+            assertEquals(4, ProjectionCacheIndex.read(store.directory()).size());
 
             ProjectionArchiveImporter.ImportResult repeated = ProjectionArchiveImporter.importArchive(archive, store);
             assertEquals(0, repeated.importedCount());
-            assertEquals(2, repeated.existingFiles());
+            assertEquals(4, repeated.existingFiles());
         } finally {
             deleteTree(root);
         }

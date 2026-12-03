@@ -320,4 +320,102 @@ class LitematicMaterialsTest {
     }
 
     private static void end(DataOutputStream out) throws Exception { out.writeByte(0); }
+
+    @Test
+    void analyzesVanillaAndCreateStructureNbtMaterialsAndInventories() throws Exception {
+        ByteArrayOutputStream raw = new ByteArrayOutputStream();
+        try (GZIPOutputStream gzip = new GZIPOutputStream(raw); DataOutputStream out = new DataOutputStream(gzip)) {
+            out.writeByte(10); writeString(out, "");
+            // Put blocks before palette to verify order independence
+            listStart(out, "blocks", 10, 4);
+            // 0: waterlogged oak stairs + Items chest
+            listStart(out, "pos", 3, 3); out.writeInt(0); out.writeInt(0); out.writeInt(0);
+            intTag(out, "state", 1);
+            compoundStart(out, "nbt");
+            stringTag(out, "id", "minecraft:chest");
+            listStart(out, "Items", 10, 1);
+            item(out, "minecraft:iron_ingot", 4); end(out);
+            end(out);
+            end(out);
+            // 1: create:andesite_casing with Create Inventory.Items
+            listStart(out, "pos", 3, 3); out.writeInt(1); out.writeInt(0); out.writeInt(0);
+            intTag(out, "state", 2);
+            compoundStart(out, "nbt");
+            stringTag(out, "id", "create:depot");
+            compoundStart(out, "Inventory");
+            listStart(out, "Items", 10, 1);
+            item(out, "create:andesite_alloy", 8); end(out);
+            end(out);
+            end(out);
+            end(out);
+            // 2: another create:andesite_casing
+            listStart(out, "pos", 3, 3); out.writeInt(2); out.writeInt(0); out.writeInt(0);
+            intTag(out, "state", 2);
+            end(out);
+            // 3: structure_void (must be excluded)
+            listStart(out, "pos", 3, 3); out.writeInt(3); out.writeInt(0); out.writeInt(0);
+            intTag(out, "state", 0);
+            end(out);
+
+            listStart(out, "palette", 10, 3);
+            paletteEntry(out, "minecraft:structure_void");
+            paletteEntryWithWaterlogged(out, "minecraft:oak_stairs");
+            paletteEntry(out, "create:andesite_casing");
+            end(out);
+        }
+        LitematicMaterials.Report report = LitematicMaterials.analyze(raw.toByteArray());
+        Map<String, Long> blocks = report.blocks().stream().collect(Collectors.toMap(
+                LitematicMaterials.Material::id, LitematicMaterials.Material::count));
+        Map<String, Long> items = report.containerItems().stream().collect(Collectors.toMap(
+                LitematicMaterials.Material::id, LitematicMaterials.Material::count));
+        Map<String, Long> waterlogged = report.waterloggedBlocks().stream().collect(Collectors.toMap(
+                LitematicMaterials.Material::id, LitematicMaterials.Material::count));
+
+        assertEquals(Map.of("minecraft:oak_stairs", 1L, "create:andesite_casing", 2L), blocks);
+        assertEquals(Map.of("minecraft:iron_ingot", 4L, "create:andesite_alloy", 8L), items);
+        assertEquals(Map.of("minecraft:oak_stairs", 1L), waterlogged);
+    }
+
+    @Test
+    void analyzesSpongeV2AndV3SchemMaterialsWaterloggedAndContainers() throws Exception {
+        for (boolean v3 : new boolean[] {false, true}) {
+            ByteArrayOutputStream raw = new ByteArrayOutputStream();
+            try (GZIPOutputStream gzip = new GZIPOutputStream(raw); DataOutputStream out = new DataOutputStream(gzip)) {
+                out.writeByte(10); writeString(out, v3 ? "" : "Schematic");
+                if (v3) compoundStart(out, "Schematic");
+                intTag(out, "Version", v3 ? 3 : 2);
+                if (v3) compoundStart(out, "Blocks");
+                compoundStart(out, "Palette");
+                intTag(out, "minecraft:air", 0);
+                intTag(out, "minecraft:oak_stairs[facing=north,waterlogged=true]", 1);
+                intTag(out, "minecraft:smooth_stone", 2);
+                end(out);
+                byte[] blockData = new byte[] {1, 2, 2, 0};
+                out.writeByte(7); writeString(out, v3 ? "Data" : "BlockData");
+                out.writeInt(blockData.length); out.write(blockData);
+                listStart(out, "BlockEntities", 10, 1);
+                compoundPayloadStart(out);
+                stringTag(out, v3 ? "Id" : "id", "minecraft:chest");
+                if (v3) compoundStart(out, "Data");
+                listStart(out, "Items", 10, 1);
+                item(out, "minecraft:emerald", 6); end(out);
+                if (v3) end(out);
+                end(out);
+                if (v3) end(out); // end Blocks
+                if (v3) end(out); // end Schematic
+                end(out);
+            }
+            LitematicMaterials.Report report = LitematicMaterials.analyze(raw.toByteArray());
+            Map<String, Long> blocks = report.blocks().stream().collect(Collectors.toMap(
+                    LitematicMaterials.Material::id, LitematicMaterials.Material::count));
+            Map<String, Long> items = report.containerItems().stream().collect(Collectors.toMap(
+                    LitematicMaterials.Material::id, LitematicMaterials.Material::count));
+            Map<String, Long> waterlogged = report.waterloggedBlocks().stream().collect(Collectors.toMap(
+                    LitematicMaterials.Material::id, LitematicMaterials.Material::count));
+
+            assertEquals(Map.of("minecraft:oak_stairs", 1L, "minecraft:smooth_stone", 2L), blocks);
+            assertEquals(Map.of("minecraft:emerald", 6L), items);
+            assertEquals(Map.of("minecraft:oak_stairs", 1L), waterlogged);
+        }
+    }
 }

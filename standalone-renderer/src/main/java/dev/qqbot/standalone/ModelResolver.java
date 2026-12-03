@@ -92,7 +92,19 @@ final class ModelResolver {
     }
 
     BakedModel resolve(Litematic.BlockState state, Litematic.BlockEntity blockEntity) {
-        String path = Identifier.parse(state.name()).path;
+        Identifier blockId = Identifier.parse(state.name());
+        String path = blockId.path;
+        if ("create".equals(blockId.namespace) && path.startsWith("copycat_") && blockEntity != null) {
+            Map<String, Object> material = nbtCompound(blockEntity.data().get("Material"));
+            if (material != null && material.get("Name") instanceof String matName && !matName.isBlank()) {
+                Map<String, String> matProps = new LinkedHashMap<>();
+                Map<String, Object> rawProps = nbtCompound(material.get("Properties"));
+                if (rawProps != null) rawProps.forEach((k, v) -> matProps.put(k, String.valueOf(v)));
+                Litematic.BlockState matState = new Litematic.BlockState(matName, matProps);
+                String key = "copycat|" + state.name() + "|" + state.properties() + "|" + matName + "|" + matProps;
+                return bakedEntityVariants.computeIfAbsent(key, ignored -> bakeCopycatModel(state, matState));
+            }
+        }
         if (isHead(path)) {
             String skinKey = path.startsWith("player_") && blockEntity != null ? skinUrl(blockEntity.data()) : null;
             String key = "head|" + path + "|" + state.properties().getOrDefault("facing", "") + "|"
@@ -114,7 +126,9 @@ final class ModelResolver {
     }
 
     private static boolean computeOpaque(Litematic.BlockState state) {
-        String path = Identifier.parse(state.name()).path;
+        Identifier id = Identifier.parse(state.name());
+        if (!"minecraft".equals(id.namespace)) return false;
+        String path = id.path;
         if (path.equals("grass_block") || path.equals("mycelium") || path.equals("podzol")
                 || path.equals("barrel") || path.equals("packed_ice") || path.equals("blue_ice")) {
             return true;
@@ -200,11 +214,238 @@ final class ModelResolver {
         List<Quad> quads = new ArrayList<>();
         for (ModelRef reference : references) quads.addAll(bakeModel(reference, state));
         if (quads.isEmpty() && Identifier.parse(state.name()).path.equals("cobblestone_wall")) return new BakedModel(List.of());
+        if (quads.isEmpty() && "create".equals(Identifier.parse(state.name()).namespace)) {
+            return createFallbackModel(state, null);
+        }
         if (quads.isEmpty()) {
             diagnostic(state, references.isEmpty() ? "missing blockstate/model; fallback cube" : "model produced no faces; fallback cube");
             quads.addAll(fallbackCube(state));
         }
         return new BakedModel(List.copyOf(quads));
+    }
+
+    private BakedModel bakeCopycatModel(Litematic.BlockState state, Litematic.BlockState materialState) {
+        List<ModelRef> references = blockStateModels(state);
+        List<Quad> quads = new ArrayList<>();
+        for (ModelRef reference : references) quads.addAll(bakeModel(reference, state));
+        if (!quads.isEmpty()) return new BakedModel(List.copyOf(quads));
+
+        BufferedImage materialTexture = resolvePrimaryBlockTexture(materialState);
+        return createFallbackModel(state, materialTexture);
+    }
+
+    private BufferedImage resolvePrimaryBlockTexture(Litematic.BlockState materialState) {
+        if (materialState == null) return null;
+        if ("create".equals(Identifier.parse(materialState.name()).namespace)) {
+            return createMaterialTexture(Identifier.parse(materialState.name()).path);
+        }
+        List<ModelRef> refs = blockStateModels(materialState);
+        if (!refs.isEmpty()) {
+            List<Quad> matQuads = bakeModel(refs.get(0), materialState);
+            for (Quad q : matQuads) {
+                if (q.texture() != null && q.texture() != resources.missingTexture()) return q.texture();
+            }
+        }
+        String fallback = fallbackTexture(materialState.name());
+        return resources.hasTexture(fallback) ? resources.texture(fallback) : null;
+    }
+
+    private BakedModel createFallbackModel(Litematic.BlockState state, BufferedImage copycatOverride) {
+        String path = Identifier.parse(state.name()).path;
+        Map<String, String> props = state.properties();
+        List<Quad> quads = new ArrayList<>();
+
+        if (path.equals("copycat_panel")) {
+            BufferedImage tex = copycatOverride != null ? copycatOverride : resources.texture("minecraft:block/iron_block");
+            double yRot = chestRotation(props.getOrDefault("facing", "north"));
+            double xRot = switch (props.getOrDefault("facing", "north")) {
+                case "up" -> -90;
+                case "down" -> 90;
+                default -> 0;
+            };
+            quads.addAll(cuboid(new double[]{0, 0, 13}, new double[]{16, 16, 16}, uniformFaces(tex), Set.of(), xRot, yRot));
+            return new BakedModel(List.copyOf(quads));
+        }
+        if (path.equals("copycat_step")) {
+            BufferedImage tex = copycatOverride != null ? copycatOverride : resources.texture("minecraft:block/iron_block");
+            String half = props.getOrDefault("half", "bottom");
+            double yRot = chestRotation(props.getOrDefault("facing", "north"));
+            double[] from = "top".equals(half) ? new double[]{0, 8, 8} : new double[]{0, 0, 8};
+            double[] to = "top".equals(half) ? new double[]{16, 16, 16} : new double[]{16, 8, 16};
+            quads.addAll(cuboid(from, to, uniformFaces(tex), Set.of(), 0, yRot));
+            return new BakedModel(List.copyOf(quads));
+        }
+        if (path.startsWith("copycat_") && copycatOverride != null) {
+            quads.addAll(cuboid(new double[]{0, 0, 0}, new double[]{16, 16, 16}, uniformFaces(copycatOverride), Set.of(), 0, 0));
+            return new BakedModel(List.copyOf(quads));
+        }
+
+        if (path.equals("shaft") || path.equals("gantry_shaft") || path.equals("piston_extension_pole")) {
+            BufferedImage tex = resources.texture("minecraft:block/polished_andesite");
+            quads.addAll(axisCuboid(new double[]{6, 0, 6}, new double[]{10, 16, 10}, tex, props.getOrDefault("axis", "y")));
+            return new BakedModel(List.copyOf(quads));
+        }
+        if (path.equals("cogwheel") || path.equals("large_cogwheel")) {
+            String axis = props.getOrDefault("axis", "y");
+            BufferedImage shaftTex = resources.texture("minecraft:block/polished_andesite");
+            BufferedImage woodTex = resources.texture("minecraft:block/spruce_planks");
+            quads.addAll(axisCuboid(new double[]{6, 0, 6}, new double[]{10, 16, 10}, shaftTex, axis));
+            double min = path.equals("large_cogwheel") ? 0 : 2;
+            double max = path.equals("large_cogwheel") ? 16 : 14;
+            quads.addAll(axisCuboid(new double[]{min, 6, min}, new double[]{max, 10, max}, woodTex, axis));
+            return new BakedModel(List.copyOf(quads));
+        }
+        if (path.equals("belt")) {
+            BufferedImage beltTex = resources.firstTexture("minecraft:block/dried_kelp_top", "minecraft:block/polished_blackstone");
+            String facing = props.getOrDefault("horizontal_facing", props.getOrDefault("facing", "north"));
+            String slope = props.getOrDefault("slope", "horizontal");
+            double yRot = chestRotation(facing);
+            double xRot = "upward".equals(slope) ? 45 : "downward".equals(slope) ? -45 : 0;
+            quads.addAll(cuboid(new double[]{1, 3, 0}, new double[]{15, 13, 16}, uniformFaces(beltTex), Set.of(), xRot, yRot));
+            return new BakedModel(List.copyOf(quads));
+        }
+        if (path.equals("fluid_pipe") || path.equals("glass_fluid_pipe") || path.equals("smart_fluid_pipe")
+                || path.equals("mechanical_pump") || path.equals("fluid_valve") || path.equals("encased_fluid_pipe")) {
+            BufferedImage pipeTex = resources.texture(path.equals("glass_fluid_pipe")
+                    ? "minecraft:block/glass" : "minecraft:block/copper_block");
+            Map<Direction, BufferedImage> faces = uniformFaces(pipeTex);
+            quads.addAll(cuboid(new double[]{4, 4, 4}, new double[]{12, 12, 12}, faces, Set.of(), 0, 0));
+            if ("true".equals(props.get("north"))) quads.addAll(cuboid(new double[]{4, 4, 0}, new double[]{12, 12, 4}, faces, Set.of(), 0, 0));
+            if ("true".equals(props.get("south"))) quads.addAll(cuboid(new double[]{4, 4, 12}, new double[]{12, 12, 16}, faces, Set.of(), 0, 0));
+            if ("true".equals(props.get("west"))) quads.addAll(cuboid(new double[]{0, 4, 4}, new double[]{4, 12, 12}, faces, Set.of(), 0, 0));
+            if ("true".equals(props.get("east"))) quads.addAll(cuboid(new double[]{12, 4, 4}, new double[]{16, 12, 12}, faces, Set.of(), 0, 0));
+            if ("true".equals(props.get("up"))) quads.addAll(cuboid(new double[]{4, 12, 4}, new double[]{12, 16, 12}, faces, Set.of(), 0, 0));
+            if ("true".equals(props.get("down"))) quads.addAll(cuboid(new double[]{4, 0, 4}, new double[]{12, 4, 12}, faces, Set.of(), 0, 0));
+            if (quads.size() == 6 && props.containsKey("facing")) {
+                String facing = props.get("facing");
+                String axis = ("east".equals(facing) || "west".equals(facing)) ? "x"
+                        : ("north".equals(facing) || "south".equals(facing)) ? "z" : "y";
+                quads.clear();
+                quads.addAll(axisCuboid(new double[]{4, 0, 4}, new double[]{12, 16, 12}, pipeTex, axis));
+            }
+            return new BakedModel(List.copyOf(quads));
+        }
+        if (path.equals("fluid_tank") || path.equals("creative_fluid_tank")) {
+            BufferedImage copper = resources.texture("minecraft:block/copper_block");
+            BufferedImage glass = resources.texture("minecraft:block/glass");
+            Map<Direction, BufferedImage> faces = new HashMap<>();
+            faces.put(Direction.UP, copper);
+            faces.put(Direction.DOWN, copper);
+            for (Direction d : List.of(Direction.NORTH, Direction.SOUTH, Direction.EAST, Direction.WEST)) faces.put(d, glass);
+            quads.addAll(cuboid(new double[]{1, 0, 1}, new double[]{15, 16, 15}, faces, Set.of(), 0, 0));
+            return new BakedModel(List.copyOf(quads));
+        }
+        if (path.equals("framed_glass") || path.equals("horizontal_framed_glass")
+                || path.equals("vertical_framed_glass") || path.equals("tiled_glass") || path.endsWith("_window")) {
+            quads.addAll(cuboid(new double[]{0, 0, 0}, new double[]{16, 16, 16},
+                    uniformFaces(resources.texture("minecraft:block/glass")), Set.of(), 0, 0));
+            return new BakedModel(List.copyOf(quads));
+        }
+        if (path.endsWith("_window_pane") || path.endsWith("_glass_pane")) {
+            quads.addAll(cuboid(new double[]{7, 0, 0}, new double[]{9, 16, 16},
+                    uniformFaces(resources.texture("minecraft:block/glass")), Set.of(), 0, 0));
+            return new BakedModel(List.copyOf(quads));
+        }
+        if (path.endsWith("_sail") || path.equals("sail_frame")) {
+            String texName = path.equals("sail_frame") ? "minecraft:block/oak_planks" : sailTexture(path);
+            double yRot = chestRotation(props.getOrDefault("facing", "north"));
+            quads.addAll(cuboid(new double[]{0, 0, 7}, new double[]{16, 16, 9},
+                    uniformFaces(resources.texture(texName)), Set.of(), 0, yRot));
+            return new BakedModel(List.copyOf(quads));
+        }
+        if (path.equals("water_wheel") || path.equals("large_water_wheel")
+                || path.equals("flywheel") || path.equals("crushing_wheel")) {
+            BufferedImage tex = resources.texture(path.contains("water_wheel")
+                    ? "minecraft:block/spruce_planks" : path.equals("flywheel")
+                    ? "minecraft:block/gold_block" : "minecraft:block/andesite");
+            double min = path.equals("large_water_wheel") ? 0 : 1;
+            double max = path.equals("large_water_wheel") ? 16 : 15;
+            quads.addAll(axisCuboid(new double[]{min, 4, min}, new double[]{max, 12, max}, tex, props.getOrDefault("axis", "z")));
+            return new BakedModel(List.copyOf(quads));
+        }
+        if (path.equals("chute") || path.equals("smart_chute")) {
+            BufferedImage tex = resources.texture(path.equals("smart_chute")
+                    ? "minecraft:block/gold_block" : "minecraft:block/deepslate_tiles");
+            quads.addAll(cuboid(new double[]{2, 0, 2}, new double[]{14, 16, 14}, uniformFaces(tex), Set.of(), 0, 0));
+            return new BakedModel(List.copyOf(quads));
+        }
+        if (path.equals("andesite_funnel") || path.equals("brass_funnel") || path.equals("andesite_tunnel") || path.equals("brass_tunnel")) {
+            BufferedImage tex = resources.texture(path.startsWith("brass")
+                    ? "minecraft:block/gold_block" : "minecraft:block/polished_andesite");
+            if (path.endsWith("_tunnel")) {
+                quads.addAll(cuboid(new double[]{0, 0, 0}, new double[]{16, 16, 16}, uniformFaces(tex), Set.of(), 0, 0));
+            } else {
+                double yRot = chestRotation(props.getOrDefault("facing", "north"));
+                quads.addAll(cuboid(new double[]{2, 2, 10}, new double[]{14, 14, 16}, uniformFaces(tex), Set.of(), 0, yRot));
+            }
+            return new BakedModel(List.copyOf(quads));
+        }
+        if (path.equals("depot") || path.equals("basin") || path.equals("weighted_ejector")) {
+            BufferedImage tex = resources.texture("minecraft:block/polished_andesite");
+            quads.addAll(cuboid(new double[]{0, 0, 0}, new double[]{16, 13, 16}, uniformFaces(tex), Set.of(), 0, 0));
+            return new BakedModel(List.copyOf(quads));
+        }
+        if (path.equals("blaze_burner")) {
+            BufferedImage cage = resources.texture("minecraft:block/polished_blackstone");
+            BufferedImage core = resources.texture("minecraft:block/magma");
+            quads.addAll(cuboid(new double[]{0, 0, 0}, new double[]{16, 4, 16}, uniformFaces(cage), Set.of(), 0, 0));
+            quads.addAll(cuboid(new double[]{2, 4, 2}, new double[]{14, 14, 14}, uniformFaces(core), Set.of(), 0, 0));
+            return new BakedModel(List.copyOf(quads));
+        }
+        if (path.equals("track")) {
+            BufferedImage tex = resources.texture("minecraft:block/deepslate_bricks");
+            quads.addAll(cuboid(new double[]{0, 0, 0}, new double[]{16, 2, 16}, uniformFaces(tex), Set.of(), 0, 0));
+            return new BakedModel(List.copyOf(quads));
+        }
+
+        BufferedImage base = createMaterialTexture(path);
+        quads.addAll(cuboid(new double[]{0, 0, 0}, new double[]{16, 16, 16}, uniformFaces(base), Set.of(), 0, 0));
+        return new BakedModel(List.copyOf(quads));
+    }
+
+    private List<Quad> axisCuboid(double[] yFrom, double[] yTo, BufferedImage tex, String axis) {
+        double xRot = 0, yRot = 0;
+        if ("x".equals(axis)) {
+            xRot = 90;
+            yRot = 90;
+        } else if ("z".equals(axis)) {
+            xRot = 90;
+        }
+        return cuboid(yFrom, yTo, uniformFaces(tex), Set.of(), xRot, yRot);
+    }
+
+    private static Map<Direction, BufferedImage> uniformFaces(BufferedImage texture) {
+        Map<Direction, BufferedImage> faces = new HashMap<>(6);
+        for (Direction direction : Direction.values()) faces.put(direction, texture);
+        return faces;
+    }
+
+    private static String sailTexture(String path) {
+        for (String color : List.of("white", "orange", "magenta", "light_blue", "yellow", "lime", "pink",
+                "gray", "light_gray", "cyan", "purple", "blue", "brown", "green", "red", "black")) {
+            if (path.startsWith(color + "_")) return "minecraft:block/" + color + "_wool";
+        }
+        return "minecraft:block/white_wool";
+    }
+
+    private BufferedImage createMaterialTexture(String path) {
+        String texId;
+        if (path.contains("brass")) texId = "minecraft:block/gold_block";
+        else if (path.contains("copper")) texId = "minecraft:block/copper_block";
+        else if (path.contains("zinc")) texId = "minecraft:block/iron_block";
+        else if (path.contains("train") || path.contains("railway") || path.contains("obsidian")) texId = "minecraft:block/obsidian";
+        else if (path.contains("vault") || path.contains("girder") || path.contains("metal")) texId = "minecraft:block/deepslate_bricks";
+        else if (path.contains("asurine")) texId = "minecraft:block/deepslate_lapis_ore";
+        else if (path.contains("crimsite")) texId = "minecraft:block/red_terracotta";
+        else if (path.contains("limestone")) texId = "minecraft:block/sandstone";
+        else if (path.contains("ochrum")) texId = "minecraft:block/terracotta";
+        else if (path.contains("scoria")) texId = "minecraft:block/basalt_side";
+        else if (path.contains("scorchia")) texId = "minecraft:block/blackstone";
+        else if (path.contains("veridium")) texId = "minecraft:block/oxidized_copper";
+        else if (path.contains("redstone") || path.contains("nixie") || path.contains("link") || path.contains("contact")) texId = "minecraft:block/redstone_lamp";
+        else if (path.contains("oak") || path.contains("wooden")) texId = "minecraft:block/oak_planks";
+        else texId = "minecraft:block/polished_andesite";
+        return resources.texture(texId);
     }
 
     private BakedModel entityBlockModel(Litematic.BlockState state) {

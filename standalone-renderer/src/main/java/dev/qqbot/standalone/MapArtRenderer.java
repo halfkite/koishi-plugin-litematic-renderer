@@ -175,6 +175,16 @@ public final class MapArtRenderer {
         if (path.contains("pale_oak_") || path.contains("pale_moss")) return 0xA4A8B8;
         if (path.contains("oak_") || path.contains("planks") || path.contains("chest")
                 || path.contains("barrel") || path.contains("crafting_table") || path.contains("bookshelf")) return 0x8F7748;
+        if (path.contains("brass")) return 0xFAEE4D;
+        if (path.contains("zinc") || path.contains("chute") || path.contains("flywheel")) return 0xA7A7A7;
+        if (path.contains("belt")) return 0x252525;
+        if (path.contains("sail")) return 0xF7E9A3;
+        if (path.contains("asurine")) return 0x4A80FF;
+        if (path.contains("crimsite")) return 0x993333;
+        if (path.contains("limestone")) return 0xF7E9A3;
+        if (path.contains("ochrum")) return 0xBA8524;
+        if (path.contains("scoria") || path.contains("scorchia")) return 0x392923;
+        if (path.contains("veridium")) return 0x167E86;
         if (path.contains("oxidized_copper")) return 0x167E86;
         if (path.contains("weathered_copper")) return 0x3A8E8C;
         if (path.contains("exposed_copper")) return 0x876B62;

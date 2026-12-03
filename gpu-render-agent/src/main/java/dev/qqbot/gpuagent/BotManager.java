@@ -451,21 +451,25 @@ final class BotManager implements AutoCloseable {
             }
             String filename = entry.originalFilename();
             LitematicMetadata.Values metadata = LitematicMetadata.parse(entry.projection());
-            Long sourceVersion = metadata.litematicVersion();
-            if (sourceVersion == null || sourceVersion < 1 || sourceVersion > 7)
-                throw new IOException("不支持的投影格式版本：" + (sourceVersion == null ? "缺失" : sourceVersion));
             int targetVersion = command.targetVersion();
-            if (sourceVersion == targetVersion) {
-                adapter.sendText(message, "编号 " + command.ordinal() + " 的投影已经是 Litematic 格式版本 "
-                        + targetVersion + "，无需转换。");
-                return;
+            if (metadata.format() == ProjectionFormats.Format.LITEMATIC) {
+                Long sourceVersion = metadata.litematicVersion();
+                if (sourceVersion == null || sourceVersion < 1 || sourceVersion > 7)
+                    throw new IOException("不支持的投影格式版本：" + (sourceVersion == null ? "缺失" : sourceVersion));
+                if (sourceVersion == targetVersion) {
+                    adapter.sendText(message, "编号 " + command.ordinal() + " 的投影已经是 Litematic 格式版本 "
+                            + targetVersion + "，无需转换。");
+                    return;
+                }
             }
             Path directory = root.resolve("version-conversions");
             String id = UUID.randomUUID().toString();
             String outputName = convertedProjectionFilename(filename, targetVersion);
             conversionDirectory = directory.resolve(id);
             Files.createDirectories(conversionDirectory);
-            sourceFile = conversionDirectory.resolve("source.litematic");
+            String sourceExt = ProjectionFormats.extensionOf(filename);
+            if (sourceExt.isEmpty()) sourceExt = ".litematic";
+            sourceFile = conversionDirectory.resolve("source" + sourceExt);
             output = conversionDirectory.resolve(outputName);
             Files.copy(entry.projection(), sourceFile);
             renderer.runtime().convertProjectionFormat(sourceFile, targetVersion, output, Duration.ofMinutes(30));
@@ -538,7 +542,7 @@ final class BotManager implements AutoCloseable {
                 entry = matches.isEmpty() ? null : matches.getFirst();
             }
             if (entry == null) {
-                adapter.sendText(message, "没有找到对应的投影缓存。请使用固定编号或完整投影名称（不含 .litematic）。");
+                adapter.sendText(message, "没有找到对应的投影缓存。请使用固定编号或完整投影名称（不含 .litematic / .nbt / .schem）。");
                 return;
             }
             if (!Files.isRegularFile(entry.projection())) {
@@ -550,7 +554,7 @@ final class BotManager implements AutoCloseable {
             try {
                 LitematicMetadata.validateNbtRoot(schematic);
             } catch (IOException invalidProjection) {
-                throw new IOException("缓存中的投影文件无效或已损坏：" + filename + "。请重新导入完整的 .litematic 文件。", invalidProjection);
+                throw new IOException("缓存中的投影文件无效或已损坏：" + filename + "。请重新导入完整的 .litematic / .nbt / .schem 文件。", invalidProjection);
             }
             String metadata = metadata(filename, schematic, entry.ordinal());
             RenderModels.Request request = searchRequest(filename);
@@ -609,15 +613,15 @@ final class BotManager implements AutoCloseable {
 
     static String convertedProjectionFilename(String originalFilename, int targetVersion) {
         String filename = CacheStore.safeProjectionFilename(originalFilename);
-        boolean hasExtension = filename.toLowerCase(java.util.Locale.ROOT).endsWith(".litematic");
-        String extension = hasExtension ? filename.substring(filename.length() - ".litematic".length()) : ".litematic";
-        String stem = hasExtension ? filename.substring(0, filename.length() - ".litematic".length()) : filename;
-        return CacheStore.safeProjectionFilename(stem + "-v" + targetVersion + extension);
+        String ext = ProjectionFormats.extensionOf(filename);
+        String outputExt = ext.equalsIgnoreCase(".litematic") ? ext : ".litematic";
+        String stem = ProjectionFormats.stripExtension(filename);
+        return CacheStore.safeProjectionFilename(stem + "-v" + targetVersion + outputExt);
     }
 
     static String convertedProjectionSuccessMessage(int ordinal, String originalFilename, int targetVersion) {
         String filename = CacheStore.safeProjectionFilename(originalFilename);
-        String name = filename.replaceFirst("(?i)\\.litematic$", "");
+        String name = ProjectionFormats.stripExtension(filename);
         return ordinal + "号 " + name + " 已转换为 Litematic 格式 V" + targetVersion
                 + "，V5对应1.13-1.17；V6对应1.18-1.20.4；V7对应1.21+；目标游戏没有的方块仍无法显示";
     }
@@ -1135,7 +1139,7 @@ final class BotManager implements AutoCloseable {
         if (!projection.startsWith(cacheRoot)) return false;
         Path relative = cacheRoot.relativize(projection);
         return relative.getNameCount() == 2 && relative.getName(0).toString().matches("[0-9a-fA-F]{64}")
-                && relative.getFileName().toString().toLowerCase(java.util.Locale.ROOT).endsWith(".litematic");
+                && ProjectionFormats.isSupportedFilename(relative.getFileName().toString());
     }
 
     private void pruneRenderedMessages() {
@@ -1285,7 +1289,7 @@ final class BotManager implements AutoCloseable {
             if (requested.startsWith(directory) && Files.isRegularFile(requested)) return requested;
             try (var files = Files.list(directory)) {
                 return files.filter(Files::isRegularFile)
-                        .filter(path -> path.getFileName().toString().toLowerCase(java.util.Locale.ROOT).endsWith(".litematic"))
+                        .filter(path -> ProjectionFormats.isSupportedFilename(path.getFileName().toString()))
                         .findFirst().orElse(null);
             }
         } catch (IOException | NoSuchAlgorithmException error) {
@@ -1513,7 +1517,7 @@ final class BotManager implements AutoCloseable {
 
     private static boolean isLitematic(String name, String url) {
         String value = name == null || name.isBlank() ? url : name;
-        return value != null && value.toLowerCase(java.util.Locale.ROOT).split("[?#]", 2)[0].endsWith(".litematic");
+        return ProjectionFormats.isSupportedFilename(value);
     }
 
     private static String safeName(String name, String fallback) {

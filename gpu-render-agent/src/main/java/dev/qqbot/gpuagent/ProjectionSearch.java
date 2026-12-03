@@ -202,7 +202,7 @@ final class ProjectionSearch {
             if (projection == null || !projection.getParent().equals(directory) || !Files.isRegularFile(projection)) {
                 try (var files = Files.list(directory)) {
                     projection = files.filter(Files::isRegularFile)
-                            .filter(path -> path.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".litematic"))
+                            .filter(path -> ProjectionFormats.isSupportedFilename(path.getFileName().toString()))
                             .findFirst().orElse(null);
                 }
             }
@@ -222,9 +222,7 @@ final class ProjectionSearch {
     }
 
     private static String stripExtension(String value) {
-        String result = value == null || value.isBlank() ? "schematic" : value;
-        return result.toLowerCase(Locale.ROOT).endsWith(".litematic")
-                ? result.substring(0, result.length() - ".litematic".length()) : result;
+        return ProjectionFormats.stripExtension(value);
     }
 
     private static String clip(String value, int max) {

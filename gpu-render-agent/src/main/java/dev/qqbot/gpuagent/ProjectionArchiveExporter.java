@@ -78,7 +78,7 @@ final class ProjectionArchiveExporter {
         List<ProjectionFile> result = new ArrayList<>();
         try (var stream = Files.walk(cacheDirectory)) {
             for (Path path : stream.filter(Files::isRegularFile)
-                    .filter(file -> file.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".litematic"))
+                    .filter(file -> ProjectionFormats.isSupportedFilename(file.getFileName().toString()))
                     .sorted(Comparator.comparing(Path::toString)).toList()) {
                 Path hashDirectory = findHashDirectory(cacheDirectory, path);
                 if (hashDirectory != null) {
@@ -105,8 +105,8 @@ final class ProjectionArchiveExporter {
         String candidate = base;
         int counter = 1;
         while (!usedNames.add(candidate.toLowerCase(Locale.ROOT))) {
-            int extension = base.toLowerCase(Locale.ROOT).endsWith(".litematic")
-                    ? base.length() - ".litematic".length() : base.length();
+            String ext = ProjectionFormats.extensionOf(base);
+            int extension = ext.isEmpty() ? base.length() : base.length() - ext.length();
             int suffix = counter++;
             candidate = base.substring(0, extension) + "-" + hash.substring(0, 8)
                     + (suffix == 1 ? "" : "-" + suffix) + base.substring(extension);
